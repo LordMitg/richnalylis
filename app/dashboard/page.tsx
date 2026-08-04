@@ -9,6 +9,7 @@ import { MetricCard } from '@/components/dashboard/metric-card'
 import { ProgressItem } from '@/components/dashboard/progress-item'
 import { StatItem } from '@/components/dashboard/stat-item'
 import { AchievementItem } from '@/components/dashboard/achievement-item'
+import { CapitalPanel } from '@/components/capital/capital-panel'
 
 export default function DashboardPage() {
   const { logout } = useAuth()
@@ -136,6 +137,24 @@ export default function DashboardPage() {
 
         {/* Content */}
         <div className="flex-1 overflow-auto p-8">
+          {/*
+            Capital primeiro, e não os cartões de métrica.
+
+            Os números abaixo descrevem desempenho; este bloco descreve quanto
+            dinheiro existe e quanto dele pode ser arriscado. É a informação que
+            precede qualquer decisão — e a única da tela que vem inteira do
+            servidor, com saldo real lido da carteira.
+          */}
+          <div className="mb-8">
+            <div className="mb-4 flex items-baseline justify-between gap-3">
+              <h2 className="text-lg font-semibold">Capital e exposição</h2>
+              <a href="/parametros" className="text-xs text-cyan-400 hover:text-cyan-300">
+                Configurar modo, banca inicial e reset →
+              </a>
+            </div>
+            <CapitalPanel />
+          </div>
+
           {/* Top Metrics Grid */}
           <div className="grid grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
             <MetricCard

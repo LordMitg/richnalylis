@@ -4,16 +4,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Settings, Lock, Copy, Check, AlertCircle, Zap, DollarSign, Target, TrendingUp, MessageCircle, Send } from 'lucide-react';
+import { CapitalPanel } from '@/components/capital/capital-panel';
 
+/**
+ * Preferências locais desta tela.
+ *
+ * Banca, exposição e modo de operação saíram daqui: viviam em `localStorage` e o
+ * motor nunca leu nenhum deles. Agora vêm de `/api/v1/capital`, através do
+ * `CapitalPanel`, que escreve no mesmo estado de servidor de onde a execução tira
+ * os limites. O que sobrou é anotação do operador e credencial de notificação.
+ */
 interface Parameters {
   polymarketApiKey: string;
-  bankInitial: number;
   riskPercentage: number;
   profitPercentage: number;
   dailyTarget: number;
-  bankUsagePercentage: number;
-  simulationMode: boolean;
-  manualApproval: boolean;
   timezone: string;
   telegramBotToken: string;
   telegramChatId: string;
@@ -28,13 +33,9 @@ export default function ParametrosPage() {
   const [activeTab, setActiveTab] = useState<'configuracoes' | 'seguranca'>('configuracoes');
   const [parameters, setParameters] = useState<Parameters>({
     polymarketApiKey: '',
-    bankInitial: 10000,
     riskPercentage: 2,
     profitPercentage: 5,
     dailyTarget: 500,
-    bankUsagePercentage: 100,
-    simulationMode: true,
-    manualApproval: true,
     timezone: 'UTC-3',
     telegramBotToken: '',
     telegramChatId: '',
@@ -45,7 +46,6 @@ export default function ParametrosPage() {
   const [showBotToken, setShowBotToken] = useState(false);
   const [botTokenCopied, setBotTokenCopied] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramTestResult, setTelegramTestResult] = useState<'success' | 'error' | null>(null);
 
@@ -138,18 +138,6 @@ export default function ParametrosPage() {
     }
   };
 
-  // Zerar dados
-  const handleResetData = () => {
-    setParameters((prev) => ({
-      ...prev,
-      bankInitial: 10000,
-      dailyTarget: 500,
-    }));
-    localStorage.removeItem('trading_session_data');
-    setShowResetConfirm(false);
-    handleSave();
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
@@ -205,6 +193,20 @@ export default function ParametrosPage() {
       <div className="max-w-4xl mx-auto px-4 py-8">
         {activeTab === 'configuracoes' && (
           <div className="space-y-6">
+            {/*
+              Capital vem primeiro porque é a única configuração desta tela que o
+              motor de fato lê. As demais (fuso, alvo de lucro, meta do dia) seguem
+              gravadas em localStorage e servem de anotação do operador — o que é
+              aceitável para preferência de exibição e não seria para risco.
+            */}
+            <div>
+              <h2 className="mb-4 flex items-center gap-2 text-xl font-bold">
+                <DollarSign className="w-5 h-5 text-emerald-400" />
+                Capital, exposição e modo de operação
+              </h2>
+              <CapitalPanel showAdvanced />
+            </div>
+
             {/* Polymarket API */}
             <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
               <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
@@ -253,23 +255,13 @@ export default function ParametrosPage() {
               </div>
             </div>
 
-            {/* Banca e Configurações Iniciais */}
+            {/* Preferências de exibição */}
             <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
               <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
-                <DollarSign className="w-5 h-5 text-emerald-400" />
-                Banca e Configurações Iniciais
+                <Target className="w-5 h-5 text-emerald-400" />
+                Preferências de Exibição
               </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <label className="block text-sm text-slate-400 mb-2">Banca Inicial ($)</label>
-                  <input
-                    type="number"
-                    value={parameters.bankInitial}
-                    onChange={(e) => setParameters({ ...parameters, bankInitial: parseFloat(e.target.value) })}
-                    className="w-full px-4 py-2 bg-slate-700/50 border border-slate-600 rounded-lg text-white focus:border-cyan-500/50 focus:outline-none"
-                  />
-                  <p className="text-xs text-slate-500 mt-2">Valor inicial da sua banca para operação</p>
-                </div>
                 <div>
                   <label className="block text-sm text-slate-400 mb-2">Fuso Horário</label>
                   <select
@@ -290,8 +282,13 @@ export default function ParametrosPage() {
             <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
               <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-orange-400" />
-                Gerenciamento de Risco
+                Metas e Anotações
               </h2>
+              <p className="text-xs text-amber-300/80 mb-5 leading-relaxed">
+                Estes valores são metas suas, não parâmetros do motor. O tamanho de cada ordem sai
+                do Kelly fracionário (1/4) sobre a banca ativa, limitado pela exposição
+                configurada acima — é lá que se ajusta risco de verdade.
+              </p>
               <div className="space-y-6">
                 <div>
                   <div className="flex justify-between items-center mb-2">
@@ -308,23 +305,6 @@ export default function ParametrosPage() {
                     className="w-full"
                   />
                   <p className="text-xs text-slate-500 mt-2">Quantidade máxima de banca em risco por operação</p>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center mb-2">
-                    <label className="text-sm text-slate-400">% de Banca a Usar</label>
-                    <span className="text-lg font-bold text-cyan-400">{parameters.bankUsagePercentage}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="10"
-                    max="100"
-                    step="10"
-                    value={parameters.bankUsagePercentage}
-                    onChange={(e) => setParameters({ ...parameters, bankUsagePercentage: parseFloat(e.target.value) })}
-                    className="w-full"
-                  />
-                  <p className="text-xs text-slate-500 mt-2">Percentual da banca disponível para operações</p>
                 </div>
 
                 <div>
@@ -356,46 +336,6 @@ export default function ParametrosPage() {
                     className="w-full px-4 py-2 bg-slate-700/50 border border-slate-600 rounded-lg text-white focus:border-cyan-500/50 focus:outline-none"
                   />
                   <p className="text-xs text-slate-500 mt-2">Alvo de lucro para alcançar ao final do dia</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Modo de Operação */}
-            <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
-              <h2 className="text-xl font-bold mb-4">Modo de Operação</h2>
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-4 bg-slate-700/30 rounded-lg border border-slate-600/50">
-                  <div>
-                    <p className="font-semibold">Modo de Simulação</p>
-                    <p className="text-sm text-slate-400">Treinar sem arriscar dinheiro real</p>
-                  </div>
-                  <button
-                    onClick={() => setParameters({ ...parameters, simulationMode: !parameters.simulationMode })}
-                    className={`px-6 py-2 rounded-lg font-semibold transition ${
-                      parameters.simulationMode
-                        ? 'bg-cyan-500 text-white'
-                        : 'bg-slate-600 text-slate-300 hover:bg-slate-500'
-                    }`}
-                  >
-                    {parameters.simulationMode ? 'SIMULAÇÃO' : 'TRADE REAL'}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between p-4 bg-slate-700/30 rounded-lg border border-slate-600/50">
-                  <div>
-                    <p className="font-semibold">Modo de Operação</p>
-                    <p className="text-sm text-slate-400">Manual com aprovação ou automático</p>
-                  </div>
-                  <button
-                    onClick={() => setParameters({ ...parameters, manualApproval: !parameters.manualApproval })}
-                    className={`px-6 py-2 rounded-lg font-semibold transition ${
-                      parameters.manualApproval
-                        ? 'bg-amber-500 text-white'
-                        : 'bg-cyan-500 text-white'
-                    }`}
-                  >
-                    {parameters.manualApproval ? 'MANUAL + APROVAÇÃO' : 'AUTOMÁTICO'}
-                  </button>
                 </div>
               </div>
             </div>
@@ -533,32 +473,11 @@ export default function ParametrosPage() {
                   {isSaving ? 'Salvando...' : 'Salvar Configurações'}
                 </button>
 
-                <button
-                  onClick={() => setShowResetConfirm(true)}
-                  className="w-full px-6 py-3 bg-red-500/20 hover:bg-red-500/30 text-red-400 border border-red-500/30 rounded-lg font-semibold transition"
-                >
-                  Zerar Dados (Banca, Lucro, Histórico)
-                </button>
-
-                {showResetConfirm && (
-                  <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4">
-                    <p className="text-red-400 mb-3">Tem certeza? Esta ação não pode ser desfeita!</p>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleResetData}
-                        className="flex-1 px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg font-semibold transition"
-                      >
-                        Confirmar
-                      </button>
-                      <button
-                        onClick={() => setShowResetConfirm(false)}
-                        className="flex-1 px-4 py-2 bg-slate-600 hover:bg-slate-500 text-white rounded-lg font-semibold transition"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                )}
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Para zerar banca, posições e histórico use "Zerar simulação" no bloco de capital
+                  acima — é lá que o estado real do bot vive. O botão que existia aqui apagava
+                  apenas uma chave do navegador e não tocava em nada que o motor lê.
+                </p>
               </div>
             </div>
           </div>
