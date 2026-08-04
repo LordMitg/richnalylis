@@ -66,6 +66,7 @@ import 'server-only'
 
 import type { ResolutionStation } from '@/lib/server/cities'
 import { localDateAt } from '@/lib/server/cities'
+import { fetchJson as sharedFetchJson, TTL } from '@/lib/server/http'
 
 const METAR_BASE = 'https://aviationweather.gov/api/data/metar'
 const FORECAST_BASE = 'https://api.open-meteo.com/v1/forecast'
@@ -121,32 +122,21 @@ export interface StationBias {
   reliable: boolean
 }
 
+/**
+ * GET tipado, delegando à camada HTTP compartilhada.
+ *
+ * TTL longo (6 h) porque viés é propriedade **estrutural** da estação: a
+ * diferença entre a célula de grade e o termômetro do aeroporto não muda de hora
+ * em hora. Recalcular a cada varredura seria gastar 2 requisições por cidade
+ * para obter praticamente o mesmo número.
+ */
 async function fetchJson<T>(url: string, label: string): Promise<T | null> {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      cache: 'no-store',
-      headers: {
-        accept: 'application/json',
-        'User-Agent': 'RichAnalytics-TemperatureBot/1.0',
-      },
-    })
-
-    if (!response.ok) {
-      console.log(`[v0] ${label} respondeu HTTP ${response.status}`)
-      return null
-    }
-
-    return (await response.json()) as T
-  } catch (error) {
-    console.log(`[v0] ${label} falhou:`, (error as Error).message)
-    return null
-  } finally {
-    clearTimeout(timeout)
-  }
+  return sharedFetchJson<T>(url, {
+    label,
+    ttlMs: TTL.BIAS,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    headers: { 'User-Agent': 'RichAnalytics-TemperatureBot/1.0' },
+  })
 }
 
 interface MetarEntry {

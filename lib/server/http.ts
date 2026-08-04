@@ -141,6 +141,23 @@ export async function fetchJson<T>(url: string, options: FetchOptions): Promise<
   const task = (async (): Promise<T | null> => {
     for (let attempt = 0; attempt <= retries; attempt++) {
       await acquire()
+
+      /**
+       * A vaga do semáforo tem que ser devolvida EXATAMENTE uma vez.
+       *
+       * Sem esta guarda, o caminho de retentativa liberava a vaga antes de
+       * dormir e o `finally` liberava de novo ao sair por `continue` — cada 429
+       * criava uma permissão extra e o limite de concorrência deixava de
+       * existir justamente quando ele é mais necessário: sob rate limit.
+       */
+      let releasedThisAttempt = false
+
+      const releaseOnce = (): void => {
+        if (releasedThisAttempt) return
+        releasedThisAttempt = true
+        release()
+      }
+
       try {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -166,7 +183,7 @@ export async function fetchJson<T>(url: string, options: FetchOptions): Promise<
               )
               // Libera a vaga antes de dormir: não segura a fila à toa.
               clearTimeout(timer)
-              release()
+              releaseOnce()
               await sleep(delay)
               continue
             }
@@ -196,16 +213,16 @@ export async function fetchJson<T>(url: string, options: FetchOptions): Promise<
           console.log(
             `[v0] ${label}: ${aborted ? 'timeout' : 'falha de rede'}, nova tentativa em ${Math.round(delay)}ms`,
           )
-          release()
+          releaseOnce()
           await sleep(delay)
           continue
         }
         console.log(`[v0] ${label}: ${message}`)
         return null
       } finally {
-        // Se caímos aqui por `continue`, a vaga já foi liberada acima; este
-        // release cobre o caminho de sucesso e o de erro final.
-        if (active > 0) release()
+        // Idempotente: cobre sucesso e erro final, e é inofensivo quando o
+        // caminho de retentativa já devolveu a vaga.
+        releaseOnce()
       }
     }
     return null

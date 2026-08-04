@@ -17,6 +17,8 @@
 
 import 'server-only'
 
+import { fetchJson as sharedFetchJson } from '@/lib/server/http'
+
 export interface CityCatalogEntry {
   id: string
   name: string
@@ -130,23 +132,21 @@ export async function getWeatherFor(
     timezone: 'America/Sao_Paulo',
   })
 
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 6000)
-
   try {
-    const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`, {
-      signal: controller.signal,
-      // O cache aqui é o nosso, em memória: o do fetch guardaria a resposta
-      // por tempo indeterminado entre builds.
-      cache: 'no-store',
-    })
+    /**
+     * Passa pela camada compartilhada mesmo sendo uma única requisição: ela
+     * disputa a MESMA cota da Open-Meteo que o ensemble do motor de decisão.
+     * Sem entrar na fila global, um refresh de tela poderia ser a requisição que
+     * empurra a varredura para o HTTP 429.
+     */
+    const payload = await sharedFetchJson<OpenMeteoResponse | OpenMeteoResponse[]>(
+      `https://api.open-meteo.com/v1/forecast?${params}`,
+      { label: 'Open-Meteo painel', ttlMs: CACHE_TTL_MS, timeoutMs: 8000 },
+    )
 
-    if (!response.ok) {
-      console.log('[v0] Open-Meteo respondeu', response.status)
+    if (!payload) {
       return cache?.key === key ? cache.data : {}
     }
-
-    const payload = (await response.json()) as OpenMeteoResponse | OpenMeteoResponse[]
 
     // Com uma coordenada só a API devolve objeto; com várias, um array.
     const entries = Array.isArray(payload) ? payload : [payload]
@@ -182,7 +182,5 @@ export async function getWeatherFor(
     // Devolve o último valor conhecido, se houver — melhor um dado com poucos
     // minutos de atraso do que um número inventado.
     return cache?.key === key ? cache.data : {}
-  } finally {
-    clearTimeout(timeout)
   }
 }

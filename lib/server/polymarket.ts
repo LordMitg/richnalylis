@@ -49,6 +49,7 @@ import {
   type ResolutionStation,
   type TemperatureUnit,
 } from '@/lib/server/cities'
+import { fetchJson as sharedFetchJson, TTL } from '@/lib/server/http'
 
 const GAMMA_BASE = 'https://gamma-api.polymarket.com'
 const CLOB_BASE = 'https://clob.polymarket.com'
@@ -307,30 +308,23 @@ function parseTargetDate(
 // HTTP
 // ============================================================================
 
-/** GET com timeout e JSON tipado. Devolve `null` em qualquer falha. */
-async function fetchJson<T>(url: string, label: string): Promise<T | null> {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      cache: 'no-store',
-      headers: { accept: 'application/json' },
-    })
-
-    if (!response.ok) {
-      console.log(`[v0] ${label} respondeu HTTP ${response.status}`)
-      return null
-    }
-
-    return (await response.json()) as T
-  } catch (error) {
-    console.log(`[v0] ${label} falhou:`, (error as Error).message)
-    return null
-  } finally {
-    clearTimeout(timeout)
-  }
+/**
+ * GET com JSON tipado, delegando à camada HTTP compartilhada.
+ *
+ * A assinatura local foi preservada de propósito: todos os pontos de chamada
+ * continuam idênticos, mas agora ganham cache com TTL, deduplicação de
+ * requisições em voo, limite global de concorrência e retentativa com backoff.
+ *
+ * Sem isso, uma varredura completa dispara mais de 150 requisições de uma vez e
+ * a Gamma/CLOB responde HTTP 429 — foi exatamente o que derrubou o primeiro
+ * teste ao vivo, com a varredura degradando para zero sinais.
+ */
+async function fetchJson<T>(
+  url: string,
+  label: string,
+  ttlMs: number = TTL.MARKETS,
+): Promise<T | null> {
+  return sharedFetchJson<T>(url, { label, ttlMs, timeoutMs: REQUEST_TIMEOUT_MS })
 }
 
 // ============================================================================
@@ -642,7 +636,10 @@ export async function getOrderBook(tokenId: string): Promise<OrderBook | null> {
 
   const response = await fetchJson<ClobBookResponse>(
     `${CLOB_BASE}/book?token_id=${encodeURIComponent(tokenId)}`,
-    'CLOB book',
+    `CLOB book ${tokenId.slice(0, 8)}`,
+    // Livro muda a todo instante: TTL curtíssimo, o suficiente para deduplicar
+    // as várias faixas que a varredura consulta no mesmo ciclo.
+    TTL.ORDERBOOK,
   )
 
   if (!response) return cached?.data ?? null

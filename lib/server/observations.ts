@@ -63,6 +63,7 @@ import {
   type ResolutionStation,
   type TemperatureUnit,
 } from '@/lib/server/cities'
+import { fetchJson as sharedFetchJson, TTL } from '@/lib/server/http'
 
 const METAR_BASE = 'https://aviationweather.gov/api/data/metar'
 const NWS_BASE = 'https://api.weather.gov'
@@ -106,29 +107,21 @@ function toUnit(celsius: number, unit: TemperatureUnit): number {
   return unit === 'F' ? celsiusToFahrenheit(celsius) : celsius
 }
 
+/**
+ * GET tipado, delegando à camada HTTP compartilhada.
+ *
+ * O TTL de 4 minutos é curto de propósito: a máxima já observada é o dado mais
+ * sensível do sistema (é ela que mata faixas impossíveis), então não pode
+ * envelhecer. Mas mesmo 4 minutos evitam que uma varredura com 30+ mercados
+ * consulte a mesma estação dezenas de vezes.
+ */
 async function fetchJson<T>(url: string, label: string): Promise<T | null> {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      cache: 'no-store',
-      headers: { accept: 'application/json', 'User-Agent': USER_AGENT },
-    })
-
-    if (!response.ok) {
-      console.log(`[v0] ${label} respondeu HTTP ${response.status}`)
-      return null
-    }
-
-    return (await response.json()) as T
-  } catch (error) {
-    console.log(`[v0] ${label} falhou:`, (error as Error).message)
-    return null
-  } finally {
-    clearTimeout(timeout)
-  }
+  return sharedFetchJson<T>(url, {
+    label,
+    ttlMs: TTL.OBSERVATION,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    headers: { 'User-Agent': USER_AGENT },
+  })
 }
 
 /**

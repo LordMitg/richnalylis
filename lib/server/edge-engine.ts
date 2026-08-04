@@ -123,6 +123,35 @@ export interface EdgeEngineConfig {
   minHoursToClose: number
   /** Probabilidade mínima da faixa: caudas muito improváveis não compensam. */
   minProbability: number
+  /**
+   * Teto de edge PLAUSÍVEL. Acima disso a operação é recusada.
+   *
+   * Parece contraintuitivo recusar a melhor oportunidade da lista, e é a
+   * proteção mais importante deste arquivo. Medido ao vivo: o motor apontou
+   * "Hong Kong 27 °C or below" com modelo 23.9% contra preço 0.6% — 23 pontos de
+   * edge numa faixa cotada a menos de um centavo.
+   *
+   * Quando um mercado com dinheiro real precifica algo a 0.6% e eu calculo 24%,
+   * existem duas explicações: o mercado está grosseiramente errado, ou a MINHA
+   * estimativa está. A segunda é muito mais provável — e é justamente na cauda
+   * que a hipótese do kernel gaussiano é menos defensável, porque ali a
+   * probabilidade é dominada pela forma que eu assumi, não por membros
+   * observados do ensemble.
+   *
+   * Tratar edge absurdo como suspeita de erro próprio, e não como sorte grande,
+   * é o que separa um bot que sobrevive de um que quebra numa tacada. A
+   * simulação já mostrou o custo de acreditar num edge que não existe.
+   */
+  maxPlausibleEdge: number
+  /**
+   * Preço mínimo operável.
+   *
+   * Abaixo disso o contrato custa poucos ticks e duas coisas quebram juntas: a
+   * granularidade do preço passa a dominar o cálculo de edge, e a estimativa de
+   * cauda do modelo perde qualquer calibração verificável. Também é o preço em
+   * que o livro tende a ter um único nível simbólico.
+   */
+  minPrice: number
   limits: MicrostructureLimits
 }
 
@@ -135,6 +164,8 @@ export const DEFAULT_CONFIG: EdgeEngineConfig = {
   maxInterModelDisagreement: 2.2,
   minHoursToClose: 0.75,
   minProbability: 0.04,
+  maxPlausibleEdge: 0.2,
+  minPrice: 0.03,
   limits: DEFAULT_LIMITS,
 }
 
@@ -366,12 +397,55 @@ async function evaluateBucket(
 
   const intendedShares = Math.max(bucket.minOrderSize, provisionalShares)
 
-  // ── Liquidez real ──────────────────────────────────────────────────────
-  const liquidity: LiquidityAssessment = await assessLiquidity(
+  // ── Liquidez real, com ajuste de tamanho ───────────────────────────────
+
+  /**
+   * Duas passadas, e a segunda existe por um motivo medido ao vivo.
+   *
+   * Na verificação de 418 faixas, a MELHOR oportunidade do dia — London 27 °C,
+   * modelo 8.5% contra execução 3.0%, edge relativo de 183% — foi recusada
+   * apenas porque o bid suportava 997 dos 2847 contratos que o Kelly pediu.
+   *
+   * Descartar essa operação é o erro errado. "O livro não aguenta o tamanho que
+   * eu quero" não significa "esta operação é ruim", significa "esta operação é
+   * boa em tamanho menor". Recusar por isso joga fora exatamente as faixas
+   * baratas de edge alto, que são as mais lucrativas quando acertam.
+   *
+   * Então: avalio no tamanho pretendido, descubro a capacidade real do livro,
+   * encolho o tamanho para dentro dela e reavalio. Os blockers que sobram na
+   * segunda passada são os que NÃO dependem de tamanho (sem bid, spread largo,
+   * mercado fechado) — e esses continuam recusando, como devem.
+   */
+  let liquidity: LiquidityAssessment = await assessLiquidity(
     bucket,
     intendedShares,
     config.limits,
   )
+
+  let sizedShares = intendedShares
+
+  if (liquidity.book && liquidity.bidDepth > 0) {
+    // Capacidade de saída: quanto o bid aguenta, respeitando a folga exigida.
+    const exitCapacity = Math.floor(
+      liquidity.bidDepth / Math.max(config.limits.minExitDepthMultiple, 1e-6),
+    )
+
+    // Capacidade de entrada sem estourar o slippage tolerado.
+    const entryCapacity = maxSizeWithinSlippage(liquidity.book, config.limits.maxSlippage)
+
+    const capped = Math.min(intendedShares, exitCapacity, entryCapacity)
+
+    // Só vale reavaliar se o tamanho reduzido ainda é uma ordem válida.
+    if (capped < intendedShares && capped >= bucket.minOrderSize) {
+      sizedShares = capped
+      liquidity = await assessLiquidity(bucket, capped, config.limits)
+
+      console.log(
+        `[v0] ${market.cityLabel} ${bucket.label}: tamanho reduzido de ${intendedShares} para ${capped} ` +
+          `contratos pela capacidade do livro (saída ${exitCapacity}, entrada ${entryCapacity})`,
+      )
+    }
+  }
 
   reasons.push(...liquidity.blockers)
 
@@ -408,6 +482,21 @@ async function evaluateBucket(
   if (modelProbability < config.minProbability) {
     reasons.push(
       `Probabilidade de ${(modelProbability * 100).toFixed(1)}% baixa demais para justificar risco`,
+    )
+  }
+
+  // Edge bom demais para ser verdade: sinal de erro próprio, não de sorte.
+  if (netEdge > config.maxPlausibleEdge) {
+    reasons.push(
+      `Edge de ${(netEdge * 100).toFixed(1)} pontos é implausível — divergência dessa ordem ` +
+        `contra o mercado indica erro da própria estimativa, não oportunidade`,
+    )
+  }
+
+  if (executionPrice < config.minPrice) {
+    reasons.push(
+      `Preço de ${(executionPrice * 100).toFixed(1)} centavos abaixo do mínimo operável de ` +
+        `${(config.minPrice * 100).toFixed(1)} — cauda sem calibração confiável`,
     )
   }
 
@@ -474,10 +563,17 @@ async function evaluateBucket(
       ? Math.floor((bankroll * stakeFraction) / executionPrice)
       : 0
 
-  // Nunca recomendar mais do que o livro entrega sem estourar o slippage.
+  /**
+   * Nunca recomendar mais do que o livro entrega.
+   *
+   * Dois tetos, e ambos importam: `maxSizeWithinSlippage` limita a ENTRADA ao
+   * que pode ser comprado sem estourar o slippage, e `sizedShares` carrega o
+   * limite de SAÍDA apurado acima. Ignorar o segundo criaria posição sem como
+   * reduzir — o cenário em que toda perda vira perda máxima.
+   */
   if (recommendedShares > 0 && liquidity.book) {
     const maxByBook = maxSizeWithinSlippage(liquidity.book, config.limits.maxSlippage)
-    recommendedShares = Math.min(recommendedShares, maxByBook)
+    recommendedShares = Math.min(recommendedShares, maxByBook, sizedShares)
   }
 
   // Abaixo do mínimo do mercado, a ordem não existe.

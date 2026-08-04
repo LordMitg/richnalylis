@@ -76,6 +76,7 @@ import {
   type TemperatureUnit,
 } from '@/lib/server/cities'
 import { getStationBias, type StationBias } from '@/lib/server/bias'
+import { fetchJson as sharedFetchJson, TTL } from '@/lib/server/http'
 
 const ENSEMBLE_BASE = 'https://ensemble-api.open-meteo.com/v1/ensemble'
 
@@ -272,22 +273,29 @@ export async function getForecastDistribution(
     cell_selection: 'nearest',
   })
 
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
   try {
-    const response = await fetch(`${ENSEMBLE_BASE}?${params}`, {
-      signal: controller.signal,
-      cache: 'no-store',
-      headers: { accept: 'application/json' },
-    })
+    /**
+     * A chamada mais pesada do sistema: 122 membros de três centros.
+     *
+     * Vai pela camada compartilhada porque é aqui que os HTTP 429 nasceram —
+     * 30+ mercados pedindo ensemble ao mesmo tempo. O limite global de
+     * concorrência (medido: 6 passa limpo) e a retentativa com backoff fazem a
+     * varredura completar em vez de degradar para zero sinais.
+     */
+    const payload = await sharedFetchJson<EnsembleResponse>(
+      `${ENSEMBLE_BASE}?${params}`,
+      {
+        label: `Ensemble ${station.id}`,
+        ttlMs: TTL.ENSEMBLE,
+        timeoutMs: REQUEST_TIMEOUT_MS,
+      },
+    )
 
-    if (!response.ok) {
-      console.log(`[v0] Ensemble ${station.id} respondeu HTTP ${response.status}`)
+    if (!payload) {
+      // Previsão vencida ainda é melhor que nenhuma: o ensemble roda de 6 em 6
+      // horas, então um dado de minutos atrás é praticamente o mesmo.
       return cached?.data ?? null
     }
-
-    const payload = (await response.json()) as EnsembleResponse
 
     if (payload.error || !payload.daily) {
       console.log(`[v0] Ensemble ${station.id} erro:`, payload.reason)
@@ -435,8 +443,6 @@ export async function getForecastDistribution(
   } catch (error) {
     console.log(`[v0] Falha no ensemble ${station.id}:`, (error as Error).message)
     return cached?.data ?? null
-  } finally {
-    clearTimeout(timeout)
   }
 }
 
