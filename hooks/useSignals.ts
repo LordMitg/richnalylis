@@ -1,143 +1,160 @@
-import { useCallback, useMemo } from 'react';
-import { TradingSignal } from '@/lib/types';
-import { useApiPolling } from './useApi';
+'use client'
 
-interface UseSignalsReturn {
-  signals: TradingSignal[];
-  isLoading: boolean;
-  error: unknown;
-  refetch: () => void;
-  getSignalsBySymbol: (symbol: string) => TradingSignal[];
-  getSignalsByType: (type: 'BUY' | 'SELL' | 'HOLD') => TradingSignal[];
-  getSignalsBySentiment: (sentiment: 'BULLISH' | 'NEUTRAL' | 'BEARISH') => TradingSignal[];
-  getStrongestSignals: (limit?: number) => TradingSignal[];
-  filterByConfidence: (minConfidence: number) => TradingSignal[];
-  getSignalStats: () => {
-    total: number;
-    buy: number;
-    sell: number;
-    hold: number;
-    averageConfidence: number;
-    averageStrength: number;
-  };
-  getSignalQuality: (signal: TradingSignal) => 'EXCELLENT' | 'GOOD' | 'FAIR' | 'POOR';
-  isSignalExpired: (signal: TradingSignal) => boolean;
+/**
+ * SINAIS DE TRADING
+ *
+ * Lê `/api/v1/signals`, onde os sinais são calculados a partir de indicadores
+ * técnicos reais (RSI, MACD, EMA, ATR) sobre a série de preços — não são
+ * sorteados. A decisão de aprovar/rejeitar vai para o servidor, que é quem
+ * dimensiona a posição pelo risco configurado.
+ */
+
+import { useCallback, useMemo, useState } from 'react'
+
+import type { SignalStatus, TradingSignal } from '@/lib/types'
+
+import { apiFetch, buildQuery, useApiPolling, type ApiRequestError } from './useApi'
+
+export interface SignalStats {
+  total: number
+  buy: number
+  sell: number
+  hold: number
+  averageConfidence: number
 }
 
-export function useSignals(): UseSignalsReturn {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+export interface SignalsPayload {
+  signals: TradingSignal[]
+  total: number
+  tradingMode: 'MANUAL' | 'AUTOMATIC'
+  executionMode: 'PAPER' | 'LIVE'
+  stats: SignalStats
+  source: 'backend' | 'local'
+  simulated: boolean
+}
 
-  // Fetch signals com polling a cada 30 segundos
-  const { data: signalsData, error, isLoading, mutate: refetchSignals } = useApiPolling<{
-    signals: TradingSignal[];
-  }>(token ? '/api/signals' : null, 30000, {
-    revalidateOnFocus: false,
-  });
+export interface SignalsQuery {
+  type?: 'BUY' | 'SELL' | 'HOLD'
+  symbol?: string
+  minConfidence?: number
+}
 
-  const signals = useMemo(() => {
-    return signalsData?.signals || [];
-  }, [signalsData]);
+export type SignalQuality = 'EXCELLENT' | 'GOOD' | 'FAIR' | 'POOR'
 
-  // Obter sinais por símbolo
-  const getSignalsBySymbol = useCallback(
-    (symbol: string) => {
-      return signals.filter((s) => s.symbol === symbol);
+interface UseSignalsReturn {
+  signals: TradingSignal[]
+  stats: SignalStats
+  tradingMode: 'MANUAL' | 'AUTOMATIC'
+  executionMode: 'PAPER' | 'LIVE'
+  simulated: boolean
+  isLoading: boolean
+  /** true durante uma revalidação, inclusive as automáticas do polling. */
+  isValidating: boolean
+  error: ApiRequestError | undefined
+  actionError: string | null
+  /** Id do sinal cuja decisão está em andamento, para travar só aquele card. */
+  pendingId: string | null
+  refetch: () => Promise<SignalsPayload | undefined>
+  decide: (id: string, decision: 'APPROVED' | 'REJECTED') => Promise<boolean>
+  getStrongestSignals: (limit?: number) => TradingSignal[]
+  getSignalQuality: (signal: TradingSignal) => SignalQuality
+  isSignalExpired: (signal: TradingSignal) => boolean
+  clearActionError: () => void
+}
+
+export function useSignals(query: SignalsQuery = {}, intervalMs = 20_000): UseSignalsReturn {
+  const { data, error, isLoading, isValidating, refetch } = useApiPolling<SignalsPayload>(
+    `/api/v1/signals${buildQuery(query)}`,
+    intervalMs,
+  )
+
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [pendingId, setPendingId] = useState<string | null>(null)
+
+  const signals = useMemo(() => data?.signals ?? [], [data])
+
+  const stats = useMemo<SignalStats>(
+    () => data?.stats ?? { total: 0, buy: 0, sell: 0, hold: 0, averageConfidence: 0 },
+    [data],
+  )
+
+  const decide = useCallback(
+    async (id: string, decision: 'APPROVED' | 'REJECTED') => {
+      setPendingId(id)
+      setActionError(null)
+
+      try {
+        await apiFetch(`/api/v1/signals/${id}/decision`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        })
+        await refetch()
+        return true
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Não foi possível registrar a decisão.')
+        return false
+      } finally {
+        setPendingId(null)
+      }
     },
-    [signals]
-  );
+    [refetch],
+  )
 
-  // Obter sinais por tipo
-  const getSignalsByType = useCallback(
-    (type: 'BUY' | 'SELL' | 'HOLD') => {
-      return signals.filter((s) => s.type === type);
-    },
-    [signals]
-  );
-
-  // Obter sinais por sentimento
-  const getSignalsBySentiment = useCallback(
-    (sentiment: 'BULLISH' | 'NEUTRAL' | 'BEARISH') => {
-      return signals.filter((s) => s.sentiment === sentiment);
-    },
-    [signals]
-  );
-
-  // Obter sinais mais fortes
   const getStrongestSignals = useCallback(
-    (limit = 5) => {
-      return [...signals].sort((a, b) => b.strength - a.strength).slice(0, limit);
-    },
-    [signals]
-  );
+    (limit = 5) =>
+      [...signals]
+        .filter((signal) => signal.type !== 'HOLD')
+        .sort((a, b) => b.strength - a.strength)
+        .slice(0, limit),
+    [signals],
+  )
 
-  // Filtrar por confiança mínima
-  const filterByConfidence = useCallback(
-    (minConfidence: number) => {
-      return signals.filter((s) => s.confidence >= minConfidence);
-    },
-    [signals]
-  );
+  const getSignalQuality = useCallback((signal: TradingSignal): SignalQuality => {
+    const score = (signal.confidence + signal.strength) / 2
 
-  // Estatísticas dos sinais
-  const getSignalStats = useCallback(() => {
-    const stats = {
-      total: signals.length,
-      buy: 0,
-      sell: 0,
-      hold: 0,
-      averageConfidence: 0,
-      averageStrength: 0,
-    };
+    if (score >= 80) return 'EXCELLENT'
+    if (score >= 60) return 'GOOD'
+    if (score >= 40) return 'FAIR'
+    return 'POOR'
+  }, [])
 
-    if (signals.length === 0) return stats;
-
-    let totalConfidence = 0;
-    let totalStrength = 0;
-
-    signals.forEach((signal) => {
-      if (signal.type === 'BUY') stats.buy++;
-      if (signal.type === 'SELL') stats.sell++;
-      if (signal.type === 'HOLD') stats.hold++;
-
-      totalConfidence += signal.confidence;
-      totalStrength += signal.strength;
-    });
-
-    stats.averageConfidence = totalConfidence / signals.length;
-    stats.averageStrength = totalStrength / signals.length;
-
-    return stats;
-  }, [signals]);
-
-  // Qualidade do sinal
-  const getSignalQuality = useCallback((signal: TradingSignal): 'EXCELLENT' | 'GOOD' | 'FAIR' | 'POOR' => {
-    const combinedScore = (signal.confidence + signal.strength) / 2;
-
-    if (combinedScore >= 80) return 'EXCELLENT';
-    if (combinedScore >= 60) return 'GOOD';
-    if (combinedScore >= 40) return 'FAIR';
-    return 'POOR';
-  }, []);
-
-  // Verificar se sinal expirou
-  const isSignalExpired = useCallback((signal: TradingSignal) => {
-    const now = new Date();
-    const expiresAt = new Date(signal.expiresAt);
-    return now > expiresAt;
-  }, []);
+  const isSignalExpired = useCallback(
+    (signal: TradingSignal) => Date.now() > new Date(signal.expiresAt).getTime(),
+    [],
+  )
 
   return {
     signals,
+    stats,
+    tradingMode: data?.tradingMode ?? 'MANUAL',
+    executionMode: data?.executionMode ?? 'PAPER',
+    simulated: data?.simulated ?? true,
     isLoading,
+    isValidating,
     error,
-    refetch: () => refetchSignals(),
-    getSignalsBySymbol,
-    getSignalsByType,
-    getSignalsBySentiment,
+    actionError,
+    pendingId,
+    refetch,
+    decide,
     getStrongestSignals,
-    filterByConfidence,
-    getSignalStats,
     getSignalQuality,
     isSignalExpired,
-  };
+    clearActionError: () => setActionError(null),
+  }
+}
+
+/** Rótulo em português para o estado de aprovação de um sinal. */
+export function signalStatusLabel(status: SignalStatus | undefined): string {
+  switch (status) {
+    case 'APPROVED':
+      return 'Aprovado'
+    case 'REJECTED':
+      return 'Rejeitado'
+    case 'EXECUTED':
+      return 'Executado'
+    case 'EXPIRED':
+      return 'Expirado'
+    default:
+      return 'Aguardando'
+  }
 }

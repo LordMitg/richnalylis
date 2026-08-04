@@ -1,180 +1,154 @@
-import { useCallback, useMemo, useState, useEffect } from 'react';
-import { Alert, AlertEvent } from '@/lib/types';
-import { useApiPolling } from './useApi';
-import { useApiMutation, usePostMutation, usePutMutation, useDeleteMutation } from './useApiMutation';
+'use client'
 
-interface UseAlertsReturn {
-  alerts: Alert[];
-  alertEvents: AlertEvent[];
-  isLoading: boolean;
-  error: unknown;
-  refetch: () => void;
-  createAlert: (alert: Omit<Alert, 'id' | 'createdAt' | 'triggerCount'>) => Promise<Alert>;
-  updateAlert: (id: string, updates: Partial<Alert>) => Promise<Alert>;
-  deleteAlert: (id: string) => Promise<void>;
-  toggleAlertActive: (id: string, isActive: boolean) => Promise<Alert>;
-  getAlertsBySymbol: (symbol: string) => Alert[];
-  getUnreadAlertEvents: () => AlertEvent[];
-  markAlertEventAsRead: (id: string) => Promise<void>;
-  dismissAlert: (id: string) => Promise<void>;
-  getAlertEventStats: () => {
-    total: number;
-    unread: number;
-    byType: Record<string, number>;
-    bySymbol: Record<string, number>;
-  };
+/**
+ * ALERTAS
+ *
+ * Lê e escreve em `/api/v1/alerts`, protegido pela sessão do cofre. A versão
+ * anterior montava a URL com um `userId` de localStorage que nunca existiu,
+ * então o hook ficava permanentemente sem buscar nada.
+ */
+
+import { useCallback, useMemo, useState } from 'react'
+
+import type { Alert, AlertEvent } from '@/lib/types'
+
+import { apiFetch, useApiPolling, type ApiRequestError } from './useApi'
+
+interface AlertsPayload {
+  alerts: Alert[]
+  events: AlertEvent[]
 }
 
-export function useAlerts(): UseAlertsReturn {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-  const userId = typeof window !== 'undefined' ? localStorage.getItem('userId') : null;
+export type NewAlertInput = Pick<Alert, 'symbol' | 'type' | 'condition'> & {
+  targetValue?: number
+  isActive?: boolean
+}
 
-  // Fetch alerts com polling a cada 10 segundos
-  const { data: alertsResponse, error: alertsError, isLoading, mutate: refetchAlerts } = useApiPolling<{
-    alerts: Alert[];
-    events: AlertEvent[];
-  }>(userId && token ? `/api/alerts/${userId}` : null, 10000, {
-    revalidateOnFocus: false,
-  });
+interface UseAlertsReturn {
+  alerts: Alert[]
+  alertEvents: AlertEvent[]
+  isLoading: boolean
+  error: ApiRequestError | undefined
+  actionError: string | null
+  refetch: () => Promise<AlertsPayload | undefined>
+  createAlert: (alert: NewAlertInput) => Promise<boolean>
+  updateAlert: (id: string, updates: Partial<Alert>) => Promise<boolean>
+  deleteAlert: (id: string) => Promise<boolean>
+  toggleAlertActive: (id: string, isActive: boolean) => Promise<boolean>
+  markAlertEventAsRead: (id: string) => Promise<boolean>
+  getAlertsBySymbol: (symbol: string) => Alert[]
+  getUnreadAlertEvents: () => AlertEvent[]
+  getAlertEventStats: () => {
+    total: number
+    unread: number
+    byType: Record<string, number>
+    bySymbol: Record<string, number>
+  }
+}
 
-  const alerts = useMemo(() => {
-    return alertsResponse?.alerts || [];
-  }, [alertsResponse]);
+export function useAlerts(intervalMs = 15_000): UseAlertsReturn {
+  const { data, error, isLoading, refetch } = useApiPolling<AlertsPayload>(
+    '/api/v1/alerts',
+    intervalMs,
+  )
 
-  const alertEvents = useMemo(() => {
-    return alertsResponse?.events || [];
-  }, [alertsResponse]);
+  const [actionError, setActionError] = useState<string | null>(null)
 
-  // Mutations
-  const { mutate: createAlertMutation } = usePostMutation<Alert>({
-    throwOnError: false,
-  });
+  const alerts = useMemo(() => data?.alerts ?? [], [data])
+  const alertEvents = useMemo(() => data?.events ?? [], [data])
 
-  const { mutate: updateAlertMutation } = usePutMutation<Alert, Partial<Alert>>({
-    throwOnError: false,
-  });
+  const run = useCallback(
+    async (action: () => Promise<unknown>) => {
+      setActionError(null)
 
-  const { mutate: deleteAlertMutation } = useDeleteMutation<void>({
-    throwOnError: false,
-  });
+      try {
+        await action()
+        await refetch()
+        return true
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Operação não concluída.')
+        return false
+      }
+    },
+    [refetch],
+  )
 
-  const { mutate: markAsReadMutation } = usePutMutation<void>({
-    throwOnError: false,
-  });
-
-  // Criar alerta
   const createAlert = useCallback(
-    async (alert: Omit<Alert, 'id' | 'createdAt' | 'triggerCount'>) => {
-      const result = await createAlertMutation('/api/alerts', {
-        ...alert,
-        userId,
-      });
+    (alert: NewAlertInput) =>
+      run(() => apiFetch('/api/v1/alerts', { method: 'POST', body: JSON.stringify(alert) })),
+    [run],
+  )
 
-      if (result) {
-        await refetchAlerts();
-      }
-
-      return result;
-    },
-    [createAlertMutation, refetchAlerts, userId]
-  );
-
-  // Atualizar alerta
   const updateAlert = useCallback(
-    async (id: string, updates: Partial<Alert>) => {
-      const result = await updateAlertMutation(`/api/alerts/${id}`, updates);
+    (id: string, updates: Partial<Alert>) =>
+      run(() =>
+        apiFetch(`/api/v1/alerts/${id}`, { method: 'PATCH', body: JSON.stringify(updates) }),
+      ),
+    [run],
+  )
 
-      if (result) {
-        await refetchAlerts();
-      }
-
-      return result;
-    },
-    [updateAlertMutation, refetchAlerts]
-  );
-
-  // Deletar alerta
   const deleteAlert = useCallback(
-    async (id: string) => {
-      await deleteAlertMutation(`/api/alerts/${id}`);
-      await refetchAlerts();
-    },
-    [deleteAlertMutation, refetchAlerts]
-  );
+    (id: string) => run(() => apiFetch(`/api/v1/alerts/${id}`, { method: 'DELETE' })),
+    [run],
+  )
 
-  // Toggle alerta ativo/inativo
   const toggleAlertActive = useCallback(
-    async (id: string, isActive: boolean) => {
-      return updateAlert(id, { isActive });
-    },
-    [updateAlert]
-  );
+    (id: string, isActive: boolean) => updateAlert(id, { isActive }),
+    [updateAlert],
+  )
 
-  // Obter alertas por símbolo
-  const getAlertsBySymbol = useCallback(
-    (symbol: string) => {
-      return alerts.filter((a) => a.symbol === symbol);
-    },
-    [alerts]
-  );
-
-  // Obter eventos não lidos
-  const getUnreadAlertEvents = useCallback(() => {
-    return alertEvents.filter((e) => !e.read);
-  }, [alertEvents]);
-
-  // Marcar evento como lido
   const markAlertEventAsRead = useCallback(
-    async (id: string) => {
-      await markAsReadMutation(`/api/alerts/events/${id}/read`);
-      await refetchAlerts();
-    },
-    [markAsReadMutation, refetchAlerts]
-  );
+    (id: string) =>
+      run(() => apiFetch(`/api/v1/alerts/events/${id}/read`, { method: 'POST' })),
+    [run],
+  )
 
-  // Dismiss alerta (equivalente a delete)
-  const dismissAlert = useCallback(
-    async (id: string) => {
-      await deleteAlert(id);
-    },
-    [deleteAlert]
-  );
+  const getAlertsBySymbol = useCallback(
+    (symbol: string) => alerts.filter((alert) => alert.symbol === symbol),
+    [alerts],
+  )
 
-  // Estatísticas de eventos
+  const getUnreadAlertEvents = useCallback(
+    () => alertEvents.filter((event) => !event.read),
+    [alertEvents],
+  )
+
   const getAlertEventStats = useCallback(() => {
-    const stats = {
+    const byType: Record<string, number> = {}
+    const bySymbol: Record<string, number> = {}
+
+    // O tipo vem do alerta que originou o disparo, não de uma heurística sobre
+    // o texto da mensagem como antes.
+    const typeById = new Map(alerts.map((alert) => [alert.id, alert.type]))
+
+    for (const event of alertEvents) {
+      const type = typeById.get(event.alertId) ?? 'OTHER'
+      byType[type] = (byType[type] ?? 0) + 1
+      bySymbol[event.symbol] = (bySymbol[event.symbol] ?? 0) + 1
+    }
+
+    return {
       total: alertEvents.length,
-      unread: getUnreadAlertEvents().length,
-      byType: {} as Record<string, number>,
-      bySymbol: {} as Record<string, number>,
-    };
-
-    alertEvents.forEach((event) => {
-      // Contar por tipo (extraído do message)
-      const type = event.message.includes('preço') ? 'PRICE' : 'OTHER';
-      stats.byType[type] = (stats.byType[type] || 0) + 1;
-
-      // Contar por símbolo
-      stats.bySymbol[event.symbol] = (stats.bySymbol[event.symbol] || 0) + 1;
-    });
-
-    return stats;
-  }, [alertEvents, getUnreadAlertEvents]);
+      unread: alertEvents.filter((event) => !event.read).length,
+      byType,
+      bySymbol,
+    }
+  }, [alerts, alertEvents])
 
   return {
     alerts,
     alertEvents,
     isLoading,
-    error: alertsError,
-    refetch: () => refetchAlerts(),
+    error,
+    actionError,
+    refetch,
     createAlert,
     updateAlert,
     deleteAlert,
     toggleAlertActive,
+    markAlertEventAsRead,
     getAlertsBySymbol,
     getUnreadAlertEvents,
-    markAlertEventAsRead,
-    dismissAlert,
     getAlertEventStats,
-  };
+  }
 }

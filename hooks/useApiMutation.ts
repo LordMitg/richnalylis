@@ -54,16 +54,12 @@ export function useApiMutation<T = unknown, V = unknown>(
       };
 
       try {
-        const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-
+        // Sem Authorization: a sessão do cofre é um cookie httpOnly, enviado
+        // automaticamente por `credentials: 'include'`.
         const headers: HeadersInit = {
           'Content-Type': 'application/json',
           ...options.headers,
         };
-
-        if (token) {
-          headers['Authorization'] = `Bearer ${token}`;
-        }
 
         const response = await fetch(url, {
           method: options.method,

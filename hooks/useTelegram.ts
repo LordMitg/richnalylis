@@ -18,17 +18,14 @@ interface UseTelegramReturn {
 }
 
 export function useTelegram(): UseTelegramReturn {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-  const userId = typeof window !== 'undefined' ? localStorage.getItem('userId') : null;
+  const userId = 'vault';
   const [isSending, setIsSending] = useState(false);
   const [isUpdatingSettings, setIsUpdatingSettings] = useState(false);
 
-  // Fetch config
-  const { data: config, error, isLoading, mutate: refetchConfig } = useApi<TelegramConfig>(
-    userId && token ? `/api/telegram/config/${userId}` : null,
-    {
-      revalidateOnFocus: false,
-    }
+  // Fetch config. A sessão viaja no cookie do cofre — não há mais token nem
+  // userId no localStorage para condicionar a busca.
+  const { data: config, error, isLoading, refetch: refetchConfig } = useApi<TelegramConfig>(
+    '/api/v1/telegram/config',
   );
 
   // Connect mutation

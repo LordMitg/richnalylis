@@ -1,174 +1,154 @@
-import { useCallback, useMemo } from 'react';
-import { Portfolio, Position, Asset } from '@/lib/types';
-import { useApiPolling } from './useApi';
-import { useApiMutation } from './useApiMutation';
+'use client'
 
-interface UsePortfolioReturn {
-  portfolio: Portfolio | undefined;
-  positions: Position[];
-  isLoading: boolean;
-  error: unknown;
-  refetch: () => void;
-  getPositionById: (id: string) => Position | undefined;
-  getPositionsBySymbol: (symbol: string) => Position[];
-  getTotalValue: () => number;
-  getTotalPnL: () => number;
-  getTotalPnLPercentage: () => number;
-  getRiskLevel: () => string;
-  getConcentration: () => Record<string, number>;
-  updatePosition: (id: string, updates: Partial<Position>) => Promise<Position>;
-  closePosition: (id: string) => Promise<void>;
-  addPosition: (position: Omit<Position, 'id' | 'createdAt' | 'updatedAt'>) => Promise<Position>;
+/**
+ * PORTFÓLIO
+ *
+ * Lê `/api/v1/portfolio` (posições abertas já reavaliadas a preço de mercado)
+ * e expõe as mutações de posição. O tamanho de posição e o P&L são calculados
+ * no servidor: se fossem calculados aqui, uma aba desatualizada mostraria um
+ * número diferente da outra para o mesmo estado.
+ */
+
+import { useCallback, useMemo, useState } from 'react'
+
+import type { Portfolio, Position } from '@/lib/types'
+
+import { apiFetch, useApiPolling, type ApiRequestError } from './useApi'
+
+export interface PortfolioPayload extends Portfolio {
+  source?: 'backend' | 'local'
+  simulated?: boolean
 }
 
-export function usePortfolio(): UsePortfolioReturn {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-  const userId = typeof window !== 'undefined' ? localStorage.getItem('userId') : null;
+export interface OpenPositionInput {
+  symbol: string
+  type?: 'LONG' | 'SHORT' | 'FUTURES'
+  quantity: number
+  leverage?: number
+  stopLoss?: number
+  targetPrice?: number
+  riskPercentage?: number
+}
 
-  // Buscar portfólio com polling a cada 3 segundos
-  const { data: portfolio, error, isLoading, mutate: refetchPortfolio } = useApiPolling<Portfolio>(
-    userId && token ? `/api/portfolio/${userId}` : null,
-    3000,
-    {
-      revalidateOnFocus: false,
-      revalidateOnReconnect: true,
-    }
-  );
+interface UsePortfolioReturn {
+  portfolio: PortfolioPayload | undefined
+  positions: Position[]
+  isLoading: boolean
+  error: ApiRequestError | undefined
+  /** Erro da última mutação (abrir/fechar/editar), separado do erro de leitura. */
+  actionError: string | null
+  isMutating: boolean
+  refetch: () => Promise<PortfolioPayload | undefined>
+  getPositionById: (id: string) => Position | undefined
+  getPositionsBySymbol: (symbol: string) => Position[]
+  /** Peso de cada símbolo na exposição bruta, em %. */
+  getConcentration: () => Record<string, number>
+  openPosition: (input: OpenPositionInput) => Promise<boolean>
+  closePosition: (id: string) => Promise<boolean>
+  updatePosition: (id: string, updates: Partial<Position>) => Promise<boolean>
+  clearActionError: () => void
+}
 
-  // Mutation para atualizar posição
-  const { mutate: updatePositionMutation } = useApiMutation<Position, Partial<Position>>({
-    method: 'PUT',
-    throwOnError: false,
-  });
+export function usePortfolio(intervalMs = 5000): UsePortfolioReturn {
+  const { data, error, isLoading, refetch } = useApiPolling<PortfolioPayload>(
+    '/api/v1/portfolio',
+    intervalMs,
+  )
 
-  // Mutation para fechar posição
-  const { mutate: closePositionMutation } = useApiMutation<void>({
-    method: 'DELETE',
-    throwOnError: false,
-  });
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [isMutating, setIsMutating] = useState(false)
 
-  // Mutation para adicionar posição
-  const { mutate: addPositionMutation } = useApiMutation<Position>({
-    method: 'POST',
-    throwOnError: false,
-  });
+  const positions = useMemo(() => data?.positions ?? [], [data])
 
-  // Calcular posições
-  const positions = useMemo(() => {
-    if (!portfolio) return [];
-    return portfolio.positions || [];
-  }, [portfolio]);
-
-  // Obter posição por ID
   const getPositionById = useCallback(
-    (id: string) => {
-      return positions.find((p) => p.id === id);
-    },
-    [positions]
-  );
+    (id: string) => positions.find((position) => position.id === id),
+    [positions],
+  )
 
-  // Obter posições por símbolo
   const getPositionsBySymbol = useCallback(
-    (symbol: string) => {
-      return positions.filter((p) => p.symbol === symbol);
-    },
-    [positions]
-  );
+    (symbol: string) => positions.filter((position) => position.symbol === symbol),
+    [positions],
+  )
 
-  // Valor total do portfólio
-  const getTotalValue = useCallback(() => {
-    if (!portfolio) return 0;
-    return portfolio.totalBalance;
-  }, [portfolio]);
-
-  // PnL total
-  const getTotalPnL = useCallback(() => {
-    if (!portfolio) return 0;
-    return portfolio.totalPnL;
-  }, [portfolio]);
-
-  // PnL percentage
-  const getTotalPnLPercentage = useCallback(() => {
-    if (!portfolio) return 0;
-    return portfolio.totalPnLPercentage;
-  }, [portfolio]);
-
-  // Nível de risco
-  const getRiskLevel = useCallback(() => {
-    if (!portfolio) return 'UNKNOWN';
-    return portfolio.riskLevel;
-  }, [portfolio]);
-
-  // Concentração por ativo
   const getConcentration = useCallback(() => {
-    if (!portfolio || positions.length === 0) return {};
+    // Base é a exposição bruta, não o patrimônio: concentração mede o peso de
+    // um ativo entre as posições, e dividir pelo saldo total diluiria tudo.
+    const exposures = positions.map((position) => ({
+      symbol: position.symbol,
+      value: position.currentPrice * position.quantity,
+    }))
 
-    const concentration: Record<string, number> = {};
-    const totalValue = getTotalValue();
+    const gross = exposures.reduce((sum, item) => sum + item.value, 0)
 
-    positions.forEach((position) => {
-      const positionValue = position.currentPrice * position.quantity;
-      concentration[position.symbol] = (positionValue / totalValue) * 100;
-    });
+    if (gross === 0) return {}
 
-    return concentration;
-  }, [positions, getTotalValue]);
+    return exposures.reduce<Record<string, number>>((acc, item) => {
+      acc[item.symbol] = (acc[item.symbol] ?? 0) + (item.value / gross) * 100
+      return acc
+    }, {})
+  }, [positions])
 
-  // Atualizar posição
-  const updatePosition = useCallback(
-    async (id: string, updates: Partial<Position>) => {
-      const result = await updatePositionMutation(
-        `/api/portfolio/positions/${id}`,
-        updates
-      );
+  /** Executa a mutação, revalida o portfólio e traduz o erro para a UI. */
+  const run = useCallback(
+    async (action: () => Promise<unknown>) => {
+      setIsMutating(true)
+      setActionError(null)
 
-      if (result) {
-        await refetchPortfolio();
+      try {
+        await action()
+        await refetch()
+        return true
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Operação não concluída.')
+        return false
+      } finally {
+        setIsMutating(false)
       }
-
-      return result;
     },
-    [updatePositionMutation, refetchPortfolio]
-  );
+    [refetch],
+  )
 
-  // Fechar posição
+  const openPosition = useCallback(
+    (input: OpenPositionInput) =>
+      run(() =>
+        apiFetch('/api/v1/positions', {
+          method: 'POST',
+          body: JSON.stringify({ type: 'LONG', ...input }),
+        }),
+      ),
+    [run],
+  )
+
   const closePosition = useCallback(
-    async (id: string) => {
-      await closePositionMutation(`/api/portfolio/positions/${id}`);
-      await refetchPortfolio();
-    },
-    [closePositionMutation, refetchPortfolio]
-  );
+    (id: string) => run(() => apiFetch(`/api/v1/positions/${id}`, { method: 'DELETE' })),
+    [run],
+  )
 
-  // Adicionar posição
-  const addPosition = useCallback(
-    async (position: Omit<Position, 'id' | 'createdAt' | 'updatedAt'>) => {
-      const result = await addPositionMutation('/api/portfolio/positions', position);
-
-      if (result) {
-        await refetchPortfolio();
-      }
-
-      return result;
-    },
-    [addPositionMutation, refetchPortfolio]
-  );
+  const updatePosition = useCallback(
+    (id: string, updates: Partial<Position>) =>
+      run(() =>
+        apiFetch(`/api/v1/positions/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(updates),
+        }),
+      ),
+    [run],
+  )
 
   return {
-    portfolio,
+    portfolio: data,
     positions,
     isLoading,
     error,
-    refetch: () => refetchPortfolio(),
+    actionError,
+    isMutating,
+    refetch,
     getPositionById,
     getPositionsBySymbol,
-    getTotalValue,
-    getTotalPnL,
-    getTotalPnLPercentage,
-    getRiskLevel,
     getConcentration,
-    updatePosition,
+    openPosition,
     closePosition,
-    addPosition,
-  };
+    updatePosition,
+    clearActionError: () => setActionError(null),
+  }
 }

@@ -1,208 +1,243 @@
-import useSWR, { SWRConfiguration, SWRResponse } from 'swr';
-import { useCallback, useRef } from 'react';
-import { ApiResponse, ApiError } from '@/lib/types';
+'use client'
 
-interface UseApiOptions extends SWRConfiguration {
-  throwOnError?: boolean;
-  shouldRetry?: boolean;
-  retryCount?: number;
-  retryDelay?: number;
+/**
+ * CAMADA DE LEITURA DO CLIENTE
+ *
+ * Todas as chamadas vão para os Route Handlers deste mesmo app (`/api/v1/...`),
+ * nunca para um host externo. Três consequências práticas:
+ *
+ *  1. A sessão viaja no cookie httpOnly do cofre. Não existe token em
+ *     localStorage — ele nunca funcionaria, e antes disso os hooks ficavam
+ *     eternamente `null` porque esperavam por um token inexistente.
+ *  2. O envelope `{ success, data, error }` é desembrulhado num único lugar,
+ *     então as páginas recebem o dado já pronto.
+ *  3. Erro sempre vira exceção, para o SWR popular `error` de verdade em vez
+ *     de entregar `undefined` silencioso.
+ */
+
+import useSWR, { type SWRConfiguration } from 'swr'
+import { useCallback } from 'react'
+
+import type { ApiError, ApiResponse } from '@/lib/types'
+
+export class ApiRequestError extends Error implements ApiError {
+  readonly code: string
+  readonly statusCode: number
+  readonly details?: Record<string, string | string[]>
+  readonly timestamp: string
+
+  constructor(
+    code: string,
+    message: string,
+    statusCode: number,
+    details?: Record<string, string | string[]>,
+  ) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.code = code
+    this.message = message
+    this.statusCode = statusCode
+    this.details = details
+    this.timestamp = new Date().toISOString()
+  }
 }
 
-interface UseApiResponse<T> extends Omit<SWRResponse<T, ApiError>, 'mutate'> {
-  error: ApiError | undefined;
-  mutate: (
-    data?: T | Promise<T | undefined> | ((currentData?: T) => T | Promise<T | undefined>),
-    shouldRevalidate?: boolean
-  ) => Promise<T | undefined>;
+/** true quando a sessão do cofre expirou ou nunca existiu. */
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.statusCode === 401
 }
 
-// Instância global de requisições em andamento para evitar duplicação
-const requestCache = new Map<string, Promise<unknown>>();
+/**
+ * Executa a requisição e devolve apenas o `data` do envelope.
+ * Tolera resposta sem envelope (ex.: erro de infraestrutura em HTML).
+ */
+export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  let response: Response
 
-const fetcher = async <T = unknown>(
-  url: string,
-  throwOnError?: boolean
-): Promise<T> => {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-  };
-
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  try {
+    response = await fetch(url, {
+      ...init,
+      // O cookie de sessão é httpOnly: sem isso nenhuma rota autentica.
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    })
+  } catch (error) {
+    throw new ApiRequestError(
+      'NETWORK_ERROR',
+      'Não foi possível falar com o servidor. Verifique sua conexão.',
+      0,
+    )
   }
 
-  const response = await fetch(url, {
-    method: 'GET',
-    headers,
-    credentials: 'include',
-  });
+  let payload: ApiResponse<T> | null = null
 
-  const data: ApiResponse<T> = await response.json();
-
-  if (!response.ok) {
-    const error: ApiError = {
-      code: data.error?.code || 'UNKNOWN_ERROR',
-      message: data.error?.message || 'Uma erro desconhecido ocorreu',
-      statusCode: response.status,
-      details: data.error?.details,
-      timestamp: new Date().toISOString(),
-    };
-
-    if (throwOnError) {
-      throw error;
-    }
+  try {
+    payload = (await response.json()) as ApiResponse<T>
+  } catch {
+    payload = null
   }
 
-  if (!data.success) {
-    const error: ApiError = {
-      code: data.error?.code || 'API_ERROR',
-      message: data.error?.message || 'Erro na resposta da API',
-      statusCode: response.status,
-      details: data.error?.details,
-      timestamp: new Date().toISOString(),
-    };
-
-    if (throwOnError) {
-      throw error;
-    }
+  if (!response.ok || !payload?.success) {
+    throw new ApiRequestError(
+      payload?.error?.code ?? (response.status === 401 ? 'UNAUTHORIZED' : 'REQUEST_FAILED'),
+      payload?.error?.message ?? `A requisição falhou (HTTP ${response.status}).`,
+      response.status,
+      payload?.error?.details,
+    )
   }
 
-  return data.data as T;
-};
+  return payload.data as T
+}
 
-export function useApi<T = unknown>(
+/**
+ * Monta a query string ignorando valores vazios.
+ *
+ * Genérico em vez de `Record<string, ...>` para aceitar interfaces de filtro
+ * (que não ganham index signature implícita) sem exigir cast na chamada.
+ */
+export function buildQuery<T extends object>(params: T): string {
+  const search = new URLSearchParams()
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    search.set(key, String(value))
+  }
+
+  const query = search.toString()
+
+  return query ? `?${query}` : ''
+}
+
+export interface UseApiResult<T> {
+  data: T | undefined
+  error: ApiRequestError | undefined
+  isLoading: boolean
+  isValidating: boolean
+  refetch: () => Promise<T | undefined>
+}
+
+/**
+ * Leitura com SWR. `url` nulo suspende a requisição (padrão do SWR),
+ * o que serve para esperar por um parâmetro ainda indefinido.
+ */
+export function useApi<T>(
   url: string | null,
-  options: UseApiOptions = {}
-): UseApiResponse<T> {
-  const { throwOnError = false, shouldRetry = true, retryCount = 3, retryDelay = 1000, ...swrConfig } = options;
-
-  const retryCountRef = useRef(0);
-
-  const swrOptions: SWRConfiguration = {
-    revalidateOnFocus: false,
-    revalidateOnReconnect: true,
-    revalidateIfStale: true,
-    dedupingInterval: 60000, // 1 minuto
-    focusThrottleInterval: 300000, // 5 minutos
-    errorRetryCount: shouldRetry ? retryCount : 0,
-    errorRetryInterval: retryDelay,
-    ...swrConfig,
-  };
-
-  const { data, error, isLoading, isValidating, mutate } = useSWR<T, ApiError>(
+  options: SWRConfiguration = {},
+): UseApiResult<T> {
+  const { data, error, isLoading, isValidating, mutate } = useSWR<T, ApiRequestError>(
     url,
-    url ? () => fetcher<T>(url, throwOnError) : null,
-    swrOptions
-  );
-
-  const enhancedMutate = useCallback(
-    async (
-      data?: T | Promise<T | undefined> | ((currentData?: T) => T | Promise<T | undefined>),
-      shouldRevalidate = true
-    ) => {
-      return mutate(data, shouldRevalidate);
+    (key: string) => apiFetch<T>(key),
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: true,
+      // Não insiste em 401: a sessão não volta sozinha, quem resolve é o login.
+      shouldRetryOnError: (err) => !isUnauthorized(err),
+      errorRetryCount: 2,
+      errorRetryInterval: 2000,
+      keepPreviousData: true,
+      ...options,
     },
-    [mutate]
-  );
+  )
 
-  return {
-    data,
-    error,
-    isLoading,
-    isValidating,
-    mutate: enhancedMutate,
-  };
+  const refetch = useCallback(() => mutate(), [mutate])
+
+  return { data, error, isLoading, isValidating, refetch }
 }
 
-// Hook para cache de múltiplas requisições
-export function useApiMultiple<T = unknown>(
-  urls: (string | null)[],
-  options: UseApiOptions = {}
-): UseApiResponse<T>[] {
-  return urls.map((url) => useApi<T>(url, options));
-}
-
-// Hook para polling com intervalo customizável
-export function useApiPolling<T = unknown>(
+/** Leitura com atualização periódica. */
+export function useApiPolling<T>(
   url: string | null,
-  interval: number = 5000,
-  options: UseApiOptions = {}
-): UseApiResponse<T> {
-  const pollingInterval = typeof window !== 'undefined' ? interval : null;
-
-  return useApi<T>(url, {
-    ...options,
-    refreshInterval: pollingInterval,
-    revalidateOnFocus: false,
-  });
+  interval: number,
+  options: SWRConfiguration = {},
+): UseApiResult<T> {
+  return useApi<T>(url, { refreshInterval: interval, ...options })
 }
 
 // ============================================================================
-// BACKEND-SPECIFIC HOOKS
+// LEITURAS DE DOMÍNIO
 // ============================================================================
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-
-// Portfolio
-export function usePortfolio(userId: string | null, options?: UseApiOptions) {
-  return useApi<any>(
-    userId ? `${API_BASE_URL}/api/v1/portfolio?user_id=${userId}` : null,
-    { ...options, refreshInterval: 3000 }
-  );
+export interface HealthPayload {
+  status: string
+  vaultConfigured: boolean
+  backend: 'not_configured' | 'online' | 'offline'
+  dataSource: 'backend' | 'simulator'
+  time: string
 }
 
-export function usePositions(userId: string | null, options?: UseApiOptions) {
-  return useApi<any>(
-    userId ? `${API_BASE_URL}/api/v1/portfolio?user_id=${userId}` : null,
-    { ...options, refreshInterval: 3000 }
-  );
+/** Health check. Rota pública: funciona mesmo com o cofre travado. */
+export function useHealth() {
+  return useApiPolling<HealthPayload>('/api/v1/health', 30_000)
 }
 
-// ML Predictions
-export function usePredictions(symbol: string | null, options?: UseApiOptions) {
-  return useApi<any>(
-    symbol ? `${API_BASE_URL}/api/v1/ml/predictions?symbol=${symbol}` : null,
-    { ...options, refreshInterval: 30000 }
-  );
+export interface MarketQuote {
+  symbol: string
+  name: string
+  price: number
+  change24h: number
+  change24hPercentage: number
+  high24h: number
+  low24h: number
+  volume24h: number
+  lastUpdated: string
 }
 
-// Market Data
-export function useMarketData(symbol: string | null, options?: UseApiOptions) {
-  return useApi<any>(
-    symbol ? `${API_BASE_URL}/api/v1/market/data/${symbol}` : null,
-    { ...options, refreshInterval: 5000 }
-  );
+export interface MarketScanPayload {
+  assets: MarketQuote[]
+  gainers: MarketQuote[]
+  losers: MarketQuote[]
+  total: number
+  source: 'backend' | 'local'
+  simulated: boolean
 }
 
-export function useMarketScan(options?: UseApiOptions) {
-  return useApi<any>(
-    `${API_BASE_URL}/api/v1/market/scan`,
-    { ...options, refreshInterval: 30000 }
-  );
+/** Varredura de mercado. 5s acompanha o passo do simulador sem exagerar. */
+export function useMarketScan(intervalMs = 5000) {
+  return useApiPolling<MarketScanPayload>('/api/v1/market/scan', intervalMs)
 }
 
-export function useAnomalies(options?: UseApiOptions) {
-  return useApi<any>(
-    `${API_BASE_URL}/api/v1/market/anomalies`,
-    { ...options, refreshInterval: 60000 }
-  );
+export interface TradeStats {
+  totalTrades: number
+  closedTrades: number
+  openTrades: number
+  wins: number
+  losses: number
+  winRate: number
+  totalPnL: number
+  averagePnL: number
+  bestTrade: number
+  worstTrade: number
+  profitFactor: number
+  longestWinStreak: number
+  longestLossStreak: number
 }
 
-// Risk Analysis
-export function useRiskAnalysis(userId: string | null, options?: UseApiOptions) {
-  return useApi<any>(
-    userId ? `${API_BASE_URL}/api/v1/portfolio?user_id=${userId}` : null,
-    { ...options, refreshInterval: 60000 }
-  );
+export interface TradesPayload {
+  trades: import('@/lib/types').Trade[]
+  total: number
+  hasMore: boolean
+  stats: TradeStats
 }
 
-// Health Check
-export function useHealthCheck(options?: UseApiOptions) {
-  return useApi<any>(
-    `${API_BASE_URL}/api/health`,
-    { ...options, revalidateOnFocus: true, errorRetryCount: 1 }
-  );
+export interface TradesQuery {
+  symbol?: string
+  type?: 'BUY' | 'SELL'
+  status?: 'OPEN' | 'CLOSED' | 'PENDING'
+  startDate?: string
+  endDate?: string
+  sortBy?: 'date' | 'pnl' | 'symbol'
+  sortOrder?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+/**
+ * Histórico de trades. O filtro é resolvido no servidor: a página não precisa
+ * baixar o histórico inteiro para mostrar um recorte dele.
+ */
+export function useTrades(query: TradesQuery = {}, intervalMs = 15_000) {
+  return useApiPolling<TradesPayload>(`/api/v1/trades${buildQuery(query)}`, intervalMs)
 }

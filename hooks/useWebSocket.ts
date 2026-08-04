@@ -59,8 +59,10 @@ export function useWebSocket(options: UseWebSocketOptions) {
   } = options;
 
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout>();
-  const heartbeatTimeoutRef = useRef<NodeJS.Timeout>();
+  // O valor inicial é explícito: `useRef<T>()` sem argumento não compila
+  // quando `T` não inclui `undefined`.
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
+  const heartbeatTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const messageQueueRef = useRef<WebSocketMessage[]>([]);
 
   const [state, setState] = useState<WebSocketState>({

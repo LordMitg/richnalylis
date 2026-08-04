@@ -4,12 +4,11 @@ import { useEffect, useState } from 'react'
 import { Eye, EyeOff, Lock, AlertCircle, Loader } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import { useAuth } from '@/lib/auth-context'
 
 export default function LoginPage() {
   const router = useRouter()
-  const searchParams = useSearchParams()
   const { login, vaultConfigured } = useAuth()
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -40,7 +39,9 @@ export default function LoginPage() {
     try {
       await login(password)
 
-      const next = searchParams.get('next')
+      // Lido de window em vez de useSearchParams: só é preciso no clique, e
+      // useSearchParams forçaria a página inteira a ter fronteira de Suspense.
+      const next = new URLSearchParams(window.location.search).get('next')
       // Só aceita caminho interno, para não virar redirect aberto.
       const destination = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
 
