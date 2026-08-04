@@ -286,6 +286,90 @@ export async function getSession(token: string | undefined): Promise<SessionPayl
 }
 
 // ============================================================================
+// ATRIBUTOS DO COOKIE DE SESSÃO
+// ============================================================================
+
+/**
+ * Descobre se a requisição chegou por HTTPS.
+ *
+ * `x-forwarded-proto` é o que vale atrás de proxy (é o caso de qualquer deploy e
+ * também do runtime de preview). O protocolo da própria URL é o fallback para
+ * quando o servidor é acessado direto, sem proxy na frente.
+ */
+function isSecureRequest(request: Request): boolean {
+  const forwarded = request.headers.get('x-forwarded-proto')
+
+  if (forwarded) {
+    // O header pode vir encadeado ("https,http"); o primeiro salto é o do cliente.
+    return forwarded.split(',')[0].trim() === 'https'
+  }
+
+  try {
+    return new URL(request.url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+export interface SessionCookieAttributes {
+  httpOnly: true
+  sameSite: 'lax' | 'none'
+  secure: boolean
+  path: '/'
+}
+
+/**
+ * Atributos do cookie de sessão, decididos pelo protocolo da requisição.
+ *
+ * ── Por que `sameSite` não pode ser fixo em 'lax' ──────────────────────────
+ *
+ * Este era o motivo real de "digito a senha certa e continuo no login".
+ *
+ * Com `SameSite=Lax` o cookie só é enviado em requisições que o navegador
+ * classifica como same-site. Quando o terminal é aberto **dentro de um iframe de
+ * outro domínio** — exatamente o caso do preview, servido em `vusercontent.net`
+ * e embutido em `v0.app` — todas as requisições do documento passam a ser
+ * cross-site. O resultado é perverso justamente porque nada parece falhar:
+ *
+ *   1. `POST /api/vault/unlock` responde 200 e a senha é aceita;
+ *   2. o `Set-Cookie` é até armazenado;
+ *   3. a navegação seguinte para `/dashboard` sai **sem** o cookie;
+ *   4. o guarda de rotas conclui "não tem sessão" e devolve para `/login`.
+ *
+ * Nenhum erro é exibido — a senha estava certa e o servidor concordou. Do lado
+ * de fora, o sintoma é a tela de login se repintando.
+ *
+ * `SameSite=None` é o único valor que permite o cookie viajar em contexto de
+ * terceiros, e o navegador exige `Secure` junto com ele. Por isso os dois andam
+ * em par, e por isso a decisão precisa ser tomada por requisição.
+ *
+ * ── Por que não usar NODE_ENV ─────────────────────────────────────────────
+ *
+ * `secure: process.env.NODE_ENV === 'production'` errava nas duas pontas. Este
+ * terminal foi feito para rodar local (o próprio setup mostra `127.0.0.1:5000`),
+ * então um `pnpm build && pnpm start` em `http://` marcava o cookie como Secure
+ * numa conexão que não é — e o navegador descarta. Ao mesmo tempo, um preview em
+ * HTTPS rodando com NODE_ENV de desenvolvimento ficava SEM Secure, o que impede
+ * `SameSite=None`. O protocolo real da requisição responde certo aos dois casos.
+ */
+export function sessionCookieAttributes(request: Request): SessionCookieAttributes {
+  const https = isSecureRequest(request)
+
+  return {
+    // httpOnly impede que JavaScript (e portanto um XSS) leia a sessão.
+    httpOnly: true,
+    /**
+     * Em HTTP local, `None` seria simplesmente ignorado (falta o Secure), e
+     * `Lax` é o valor mais restrito que funciona ali — não há iframe cross-site
+     * num terminal aberto em 127.0.0.1.
+     */
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+    path: '/',
+  }
+}
+
+// ============================================================================
 // VALIDAÇÃO DE SENHA
 // ============================================================================
 

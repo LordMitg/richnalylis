@@ -5,6 +5,7 @@ import {
   SESSION_TTL_SECONDS,
   createSessionToken,
   readVault,
+  sessionCookieAttributes,
   verifySecret,
 } from '@/lib/vault-server'
 
@@ -106,14 +107,17 @@ export async function POST(request: Request) {
     },
   })
 
-  // httpOnly impede que JavaScript (e portanto um XSS) leia a sessão.
+  /**
+   * Os atributos vêm de `sessionCookieAttributes`, que decide `sameSite` e
+   * `secure` pelo protocolo desta requisição. Fixá-los aqui era o que fazia a
+   * sessão ser descartada quando o terminal roda embutido num iframe de outro
+   * domínio (o preview) — a senha era aceita e o cookie não voltava, então a
+   * navegação para o dashboard caía de novo no login.
+   */
   response.cookies.set({
     name: SESSION_COOKIE,
     value: token,
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
+    ...sessionCookieAttributes(request),
     maxAge: SESSION_TTL_SECONDS,
   })
 

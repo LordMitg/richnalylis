@@ -45,11 +45,33 @@ export default function LoginPage() {
       // Só aceita caminho interno, para não virar redirect aberto.
       const destination = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
 
-      router.replace(destination)
+      /**
+       * Navegação de página inteira, e não `router.replace`.
+       *
+       * O destino está atrás do guarda de rotas, que roda no servidor e decide
+       * pelo cookie de sessão. Com a navegação do App Router, duas coisas podem
+       * fazer o usuário voltar para esta tela mesmo com a senha correta: o
+       * resultado do redirecionamento anterior (`/dashboard` → `/login`, de
+       * quando ainda não havia sessão) já estar no cache do roteador, e o
+       * documento continuar rodando com o estado de antes do destravamento.
+       *
+       * `location.replace` reconstrói o documento: o guarda reavalia do zero, já
+       * com o cookie, e — como é `replace` e não `assign` — o login não fica no
+       * histórico para o botão "voltar" cair nele.
+       */
+      window.location.replace(destination)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao autenticar. Tente novamente.')
       setPassword('')
-    } finally {
+
+      /**
+       * O estado de carregamento é desfeito só aqui, no erro.
+       *
+       * Num `finally` ele também rodaria no caminho de sucesso — e como
+       * `location.replace` leva um instante para trocar o documento, o botão
+       * voltaria a "Destravar Cofre" e piscaria clicável enquanto a navegação
+       * acontece, convidando a um segundo envio.
+       */
       setIsLoading(false)
     }
   }

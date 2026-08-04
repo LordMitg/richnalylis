@@ -33,7 +33,18 @@ import { formatTemperature } from '@/lib/edge-format'
 import type { EdgeSignalForecast, EdgeSignalObservation } from '@/lib/types'
 
 interface ModelDispersionProps {
-  forecast: EdgeSignalForecast
+  /**
+   * Anulável de propósito.
+   *
+   * Uma escada pode ser montada sem previsão utilizável — é o que acontece quando
+   * o mercado existe mas nenhum dos três centros publicou membros para a data
+   * alvo. Antes o tipo aqui exigia não-nulo, e a página passava o valor da escada
+   * (`EdgeSignalForecast | null`) direto: só não estourava porque o build está com
+   * `ignoreBuildErrors`. Em produção o componente leria `forecast.p10` de `null` e
+   * derrubaria a tela inteira de sinais, no exato caso em que a informação mais
+   * importante é justamente "não há previsão".
+   */
+  forecast: EdgeSignalForecast | null
   observation: EdgeSignalObservation | null
   unit: string
   /** Limite de discordância do motor, para mostrar o quão perto do corte está. */
@@ -46,6 +57,30 @@ export function ModelDispersion({
   unit,
   maxDisagreement = 2.2,
 }: ModelDispersionProps) {
+  /**
+   * Sem previsão não há dispersão para mostrar, e dizer isso é informação: se o
+   * ensemble não cobre a data, nenhuma faixa daquele evento pode ser aprovada, e
+   * o operador precisa saber que o silêncio vem da falta de dados — não de o
+   * motor ter achado o mercado justo.
+   */
+  if (!forecast) {
+    return (
+      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+        <header className="mb-4 flex items-center gap-2">
+          <Users className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          <h3 className="font-semibold text-white">Dispersão dos modelos</h3>
+        </header>
+
+        <p className="text-sm text-slate-400 text-pretty">
+          Nenhum centro meteorológico publicou membros para esta data. Sem
+          distribuição não existe probabilidade do modelo, então o motor não avalia
+          as faixas deste evento — as recusas aqui são por ausência de dados, não
+          por preço justo.
+        </p>
+      </section>
+    )
+  }
+
   /**
    * Escala do eixo: p10–p90 estendido para caber as médias de cada modelo.
    *
