@@ -29,6 +29,7 @@ import { AlertCircle, Check, RotateCcw, Wallet2 } from 'lucide-react'
 
 import { LiveGateBanner } from '@/components/edge/live-gate-banner'
 import { BalanceCards } from '@/components/capital/balance-cards'
+import { CycleStatus } from '@/components/capital/cycle-status'
 import { ExposureControl } from '@/components/capital/exposure-control'
 import { useCapital } from '@/hooks/useCapital'
 
@@ -96,6 +97,14 @@ export function CapitalPanel({ showAdvanced = false }: CapitalPanelProps) {
         isBusy={isSaving}
         onSave={(exposurePercentage) => savePolicy({ exposurePercentage })}
       />
+
+      {/*
+        O estado do laço aparece nas duas telas: quem está só olhando precisa saber
+        que o bot está vivo, e "rodar agora" é seguro em qualquer modo (a trava de
+        AUTOMATIC vive dentro do motor). Armar e desarmar são de manutenção e ficam
+        onde as outras decisões de configuração moram.
+      */}
+      <CycleStatus showControls={showAdvanced} />
 
       {feedback && (
         <p

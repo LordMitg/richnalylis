@@ -1118,6 +1118,8 @@ export interface ExecutionCycleReport {
 export async function runExecutionCycle(options?: {
   config?: Partial<EdgeEngineConfig>
   limits?: ExecutionLimits
+  /** Teto de aberturas por ciclo, repassado ao passo automático. */
+  maxPerCycle?: number
 }): Promise<ExecutionCycleReport> {
   const settlement = await settleDuePositions()
   const auto = await runAutoExecution(options)

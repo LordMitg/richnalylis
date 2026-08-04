@@ -1,0 +1,35 @@
+# ===========================================================================
+#  CONFIGURACAO DO PNPM
+#
+#  Desde o pnpm 11 o campo "pnpm" do package.json deixou de ser lido: as
+#  configuracoes (overrides, politicas de supply-chain, rede) moram aqui.
+#  Manter neste arquivo evita o aviso
+#  `The "pnpm" field in package.json is no longer read by pnpm`
+#  e garante a mesma arvore de dependencias no pnpm 10 e no 11.
+# ===========================================================================
+
+# Nao ha pacotes filhos: este repo e um app unico. A chave existe para o pnpm
+# reconhecer o arquivo como raiz de configuracao.
+packages:
+  - .
+
+# Trava a versao do hono usada transitivamente (a resolucao livre trazia uma
+# versao com breaking change no runtime do Next).
+overrides:
+  hono: 4.12.25
+
+# --------------------------------------------------------------------------
+#  Politica de supply-chain
+#
+#  O pnpm recusa o lockfile quando alguma entrada foi publicada nas ultimas
+#  24h (defesa contra pacote comprometido publicado agora). Mantemos a
+#  protecao ligada; o projeto e que fica em versoes ja maduras.
+# --------------------------------------------------------------------------
+minimumReleaseAge: 1440
+
+# Registro do npm com timeouts folgados: em conexoes domesticas o install
+# falhava com ETIMEDOUT antes de terminar de resolver 494 pacotes.
+fetchRetries: 5
+fetchRetryMintimeout: 20000
+fetchRetryMaxtimeout: 180000
+fetchTimeout: 180000

@@ -850,6 +850,51 @@ export interface CapitalOverview {
 }
 
 // ============================================================================
+// LAÇO AUTÔNOMO DE EXECUÇÃO
+// ============================================================================
+
+/**
+ * Registro de um ciclo do laço.
+ *
+ * O que roda sozinho precisa deixar rastro legível: sem isto, "não abriu nenhuma
+ * posição hoje" pode significar mercado sem edge ou laço morto há seis horas, e as
+ * duas exigem reações opostas do operador.
+ */
+export interface CycleLogEntry {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  tradingMode: 'MANUAL' | 'AUTOMATIC';
+  executionMode: 'PAPER' | 'LIVE';
+  /** Posições liquidadas porque o mercado resolveu. */
+  settled: number;
+  /** P&L realizado nas liquidações deste ciclo. */
+  realizedPnl: number;
+  /** Oportunidades encontradas na varredura (0 em MANUAL: não varre). */
+  opportunities: number;
+  executed: number;
+  skipped: number;
+  error: string | null;
+}
+
+/** Resposta de `/api/v1/scheduler`. */
+export interface SchedulerStatus {
+  /** O laço está armado. */
+  running: boolean;
+  /** Um ciclo está em andamento agora. */
+  busy: boolean;
+  intervalMs: number;
+  startedAt: string | null;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  cycles: number;
+  totalExecuted: number;
+  totalSettled: number;
+  lastError: string | null;
+  history: CycleLogEntry[];
+}
+
+// ============================================================================
 // FORM VALIDATION
 // ============================================================================
 

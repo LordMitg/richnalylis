@@ -28,6 +28,20 @@ interface ExposureControlProps {
   onSave: (exposurePercentage: number) => void
 }
 
+/**
+ * Percentual com decimal só quando o decimal existe.
+ *
+ * O limite de perda diária é um quarto da exposição, então vira 7.5% com
+ * exposição de 30%. Arredondar para 8% mostraria um número que o motor não usa —
+ * pequeno em aparência e grande em consequência, porque é o gatilho que para o bot
+ * no dia ruim.
+ */
+function formatPercent(fraction: number): string {
+  const percentage = fraction * 100
+
+  return `${Number.isInteger(percentage) ? percentage : percentage.toFixed(1)}%`
+}
+
 function CoverageBar({
   label,
   value,
@@ -147,13 +161,13 @@ export function ExposureControl({ data, isBusy, onSave }: ExposureControlProps) 
         <div>
           <dt className="text-slate-500">Reserva de caixa</dt>
           <dd className="mt-0.5 font-mono text-sm text-slate-100">
-            {Math.round(limits.minCashReserveFraction * 100)}%
+            {formatPercent(limits.minCashReserveFraction)}
           </dd>
         </div>
         <div>
           <dt className="text-slate-500">Perda diária máxima</dt>
           <dd className="mt-0.5 font-mono text-sm text-slate-100">
-            {Math.round(limits.maxDailyLossFraction * 100)}%
+            {formatPercent(limits.maxDailyLossFraction)}
           </dd>
         </div>
       </dl>
