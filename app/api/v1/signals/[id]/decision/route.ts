@@ -1,6 +1,10 @@
 import { fail, ok, parseJsonBody, withSession } from '@/lib/server/api-route'
-import { evaluateSymbol } from '@/lib/server/signal-engine'
-import { buildPortfolio, mutateState, openPosition, readState } from '@/lib/server/store'
+import {
+  executeEdgeSignal,
+  getPortfolioSnapshot,
+  rejectEdgeSignal,
+  type ExecutionResult,
+} from '@/lib/server/execution'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -9,16 +13,40 @@ type Context = { params: Promise<{ id: string }> }
 
 interface DecisionBody {
   decision: 'APPROVED' | 'REJECTED'
-  /** Fração do caixa a arriscar. Opcional; padrão vem das preferências. */
-  riskPercentage?: number
+  /**
+   * Teto de contratos, para aprovar em tamanho reduzido.
+   *
+   * É um TETO, nunca um alvo: o servidor pega o menor entre este valor e o que o
+   * Kelly + os limites de carteira permitem. Um cliente que pedir 10 milhões de
+   * contratos recebe o tamanho que o motor calculou, não o que pediu.
+   */
+  maxShares?: number
 }
 
 /**
- * Aprova ou rejeita um sinal no modo manual.
+ * DECISÃO SOBRE UM SINAL DO MOTOR DE EDGE
  *
- * Aprovar um sinal de compra/venda abre a posição correspondente, dimensionada
- * pelo risco configurado — o tamanho NÃO é escolhido no cliente, para que uma
- * requisição manipulada não consiga abrir uma posição maior que o permitido.
+ * Esta rota também trocou de fundamento. Ela chamava `evaluateSymbol()` +
+ * `openPosition()` — o caminho do mercado à vista de cripto, com stop loss e
+ * dimensionamento por distância até o stop. Nada disso existe num binário: o
+ * contrato resolve em 0 ou 1 num horário conhecido, não há stop a percorrer, e a
+ * perda máxima é o desembolso inteiro desde o instante da compra.
+ *
+ * Pior: o id do sinal era fatiado para extrair um símbolo (`sig_btcusdt_...`).
+ * Com ids do motor de edge (`edge_<evento>_<faixa>`) esse `split` devolveria o
+ * slug do evento como se fosse um par de cripto, e a rota responderia 404 para
+ * todo sinal legítimo.
+ *
+ * Agora aprovar delega a `executeEdgeSignal`, que é onde vivem as travas que
+ * importam: idempotência, revalidação contra livro fresco, limites de carteira,
+ * preço médio apurado varrendo os asks e a trava do modo LIVE.
+ *
+ * ── Por que o tamanho não vem do cliente ───────────────────────────────────
+ *
+ * O corpo aceita `maxShares` apenas para REDUZIR. Aceitar o tamanho pretendido
+ * seria entregar o controle de risco ao navegador: bastaria uma requisição
+ * montada à mão para furar o Kelly fracionário, o teto por evento e a reserva de
+ * caixa de uma vez.
  */
 export const POST = withSession<Context>(async (request, _session, context) => {
   const { id } = await context.params
@@ -30,92 +58,64 @@ export const POST = withSession<Context>(async (request, _session, context) => {
   }
 
   if (body.decision === 'REJECTED') {
-    await mutateState((state) => {
-      state.signalDecisions[id] = 'REJECTED'
-    })
+    await rejectEdgeSignal(id)
 
-    return ok({ id, status: 'REJECTED' })
+    return ok({ id, decision: 'REJECTED', message: 'Sinal descartado.' })
   }
 
-  // O id do sinal carrega o símbolo: sig_btcusdt_<bucket>
-  const symbol = id.split('_')[1]?.toUpperCase()
+  const maxShares =
+    Number.isFinite(Number(body.maxShares)) && Number(body.maxShares) > 0
+      ? Number(body.maxShares)
+      : undefined
 
-  if (!symbol) {
-    return fail('VALIDATION_ERROR', 'Identificador de sinal inválido.', 400)
-  }
-
-  const signal = evaluateSymbol(symbol)
-
-  if (!signal) {
-    return fail('NOT_FOUND', 'Sinal não encontrado ou expirado.', 404)
-  }
-
-  if (signal.type === 'HOLD') {
-    return fail('VALIDATION_ERROR', 'Sinal de manutenção (HOLD) não abre posição.', 422)
-  }
-
-  const result = await mutateState((state) => {
-    const alreadyDecided = state.signalDecisions[id]
-
-    // Idempotência: aprovar duas vezes não deve abrir duas posições.
-    if (alreadyDecided === 'EXECUTED') {
-      return { ok: false as const, message: 'Este sinal já foi executado.' }
-    }
-
-    const riskPercentage = Math.min(
-      Math.max(
-        Number(body.riskPercentage) ||
-          state.settings.tradingPreferences.defaultRiskPercentage ||
-          2,
-        0.1,
-      ),
-      // Teto rígido de 10% por operação, independente do que o cliente pedir.
-      10,
-    )
-
-    const price = signal.price ?? 0
-
-    if (price <= 0) {
-      return { ok: false as const, message: 'Preço do sinal indisponível.' }
-    }
-
-    // Dimensionamento por risco: a distância até o stop define o tamanho.
-    const stopDistance = Math.abs(price - (signal.stopLoss ?? price * 0.985))
-    const riskAmount = (state.cashBalance * riskPercentage) / 100
-
-    const quantity =
-      stopDistance > 0 ? riskAmount / stopDistance : riskAmount / (price * 0.015)
-
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      return { ok: false as const, message: 'Não foi possível dimensionar a posição.' }
-    }
-
-    const opened = openPosition(state, {
-      symbol: signal.symbol,
-      type: signal.type === 'SELL' ? 'SHORT' : 'LONG',
-      quantity,
-      stopLoss: signal.stopLoss,
-      targetPrice: signal.targetPrice,
-      riskPercentage,
-    })
-
-    if (!opened.ok) return { ok: false as const, message: opened.message }
-
-    state.signalDecisions[id] = 'EXECUTED'
-
-    return { ok: true as const, position: opened.position }
-  })
+  const result = await executeEdgeSignal({ signalId: id, maxShares })
 
   if (!result.ok) {
-    return fail('VALIDATION_ERROR', result.message ?? 'Não foi possível executar o sinal.', 422)
+    return fail(
+      result.code,
+      result.message,
+      statusForCode(result.code),
+      result.reasons && result.reasons.length > 0 ? { reasons: result.reasons } : undefined,
+    )
   }
 
-  const state = await readState()
+  // Carteira já atualizada, para a interface não precisar de uma segunda volta.
+  const snapshot = await getPortfolioSnapshot()
 
   return ok({
     id,
-    status: 'EXECUTED',
+    decision: 'EXECUTED',
+    message: result.message,
     position: result.position,
-    portfolio: buildPortfolio(state),
+    fill: result.fill,
+    executionMode: result.executionMode,
+    portfolio: snapshot.portfolio,
+    marketStats: snapshot.stats,
   })
 })
+
+/**
+ * Traduz o código do motor para HTTP.
+ *
+ * Vale distinguir os casos em vez de responder 422 para tudo, porque cada um pede
+ * uma reação diferente do cliente: `409` já aconteceu (não repita), `423` está
+ * bloqueado por configuração (vá ao cofre), `422` foi recusado pela análise
+ * (recarregue e reavalie).
+ */
+function statusForCode(code: ExecutionResult['code']): number {
+  switch (code) {
+    case 'ALREADY_EXECUTED':
+      return 409
+    case 'SIGNAL_NOT_FOUND':
+      return 404
+    // 423 Locked: a semântica exata do trava-LIVE. Não é erro do pedido, é um
+    // recurso trancado — e a interface usa isso para mandar o usuário ao cofre
+    // em vez de sugerir "tente de novo".
+    case 'LIVE_BLOCKED':
+      return 423
+    case 'STORE_ERROR':
+      return 500
+    default:
+      return 422
+  }
+}

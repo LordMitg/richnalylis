@@ -612,6 +612,17 @@ export interface EdgeSignalLiquidity {
   askDepth: number;
   roundTripCost: number;
   hasExit: boolean;
+  /**
+   * Topo de livro, exposto para a escada de faixas poder mostrar preço de compra
+   * e de venda lado a lado.
+   *
+   * O `executionPrice` do sinal é o preço MÉDIO da varredura no tamanho
+   * recomendado, que é o número certo para calcular edge mas o número errado
+   * para exibir na escada — ele muda conforme o tamanho e por isso não é
+   * comparável entre faixas. O topo de livro é.
+   */
+  bestBid: number | null;
+  bestAsk: number | null;
 }
 
 export interface EdgeSignal {
@@ -625,6 +636,19 @@ export interface EdgeSignal {
   targetDate: string;
   unit: TemperatureUnitCode;
   bucketLabel: string;
+  /**
+   * Limites contínuos da faixa.
+   *
+   * Existem no sinal para que a escada possa ser ordenada por temperatura. Ordenar
+   * pelo rótulo não funciona: `"84° or below"`, `"85-86°"` e `"95° or above"`
+   * ordenados como texto embaralham a escada, e uma escada fora de ordem esconde
+   * exatamente o que ela existe para mostrar — onde a massa do modelo está em
+   * relação ao que o mercado cobra.
+   */
+  lowerBound: number;
+  upperBound: number;
+  /** Faixa já impossível: a máxima observada no sensor ultrapassou seu topo. */
+  dead: boolean;
   tokenId: string;
   conditionId: string;
   marketSlug: string;

@@ -389,7 +389,7 @@ async function evaluateBucket(
 
   const edgeRatio = executionPrice > 0 ? netEdge / executionPrice : 0
 
-  // ── Filtros ────────────────────────────────────────────────────────────
+  // ── Filtros ──────────────────────────────────────────────────────��─────
 
   if (netEdge < config.minEdge) {
     reasons.push(
@@ -444,14 +444,21 @@ async function evaluateBucket(
     )
   }
 
-  // Faixa matematicamente morta: a máxima já observada ultrapassou seu topo.
-  if (
-    observation &&
+  /**
+   * Faixa matematicamente morta: a máxima já observada ultrapassou seu topo.
+   *
+   * Guardado numa variável porque o valor tem dois consumidores — o motivo da
+   * recusa aqui e o campo `dead` do sinal, que a escada usa para riscar a linha.
+   * Recalcular a condição nos dois lugares é como elas passam a discordar.
+   */
+  const isDead =
+    observation !== null &&
     observation.localDate === market.targetDate &&
     bucket.upperBound <= observation.guaranteedFloor
-  ) {
+
+  if (isDead) {
     reasons.push(
-      `Faixa impossível: termômetro já registrou ${observation.maxSoFar.toFixed(1)}°${station.unit}`,
+      `Faixa impossível: termômetro já registrou ${observation!.maxSoFar.toFixed(1)}°${station.unit}`,
     )
   }
 
@@ -539,6 +546,9 @@ async function evaluateBucket(
     tokenId: bucket.tokenIdYes,
     conditionId: bucket.conditionId,
     marketSlug: bucket.marketSlug,
+    lowerBound: bucket.lowerBound,
+    upperBound: bucket.upperBound,
+    dead: isDead,
     action: finalAction,
 
     modelProbability,
@@ -568,6 +578,8 @@ async function evaluateBucket(
       askDepth: liquidity.askDepth,
       roundTripCost: liquidity.roundTripCost,
       hasExit: liquidity.bestBid !== null && liquidity.bestBid > 0,
+      bestBid: liquidity.bestBid,
+      bestAsk: liquidity.topOfBookAsk,
     },
 
     forecast: {
