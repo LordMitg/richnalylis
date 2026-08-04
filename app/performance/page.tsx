@@ -1,417 +1,500 @@
-'use client';
+'use client'
 
-import React, { useState, useEffect, useRef } from 'react';
-import { useAuth } from '@/lib/auth-context';
-import { useRouter } from 'next/navigation';
-import { ArrowLeft, Zap, Activity, Wifi, Clock, AlertCircle, CheckCircle, TrendingUp, Server } from 'lucide-react';
+/**
+ * PERFORMANCE
+ *
+ * Duas fontes, ambas medidas de verdade:
+ *
+ *  1. CLIENTE — cronometra o round-trip real até `/api/v1/health` a cada 3s e
+ *     mantém uma janela das últimas 20 amostras. Daí saem ping (mediana),
+ *     jitter (desvio padrão) e disponibilidade (amostras bem-sucedidas).
+ *     Só o navegador pode medir isso: latência é uma propriedade do caminho
+ *     entre este dispositivo e o servidor.
+ *
+ *  2. SERVIDOR — `/api/v1/performance` devolve atraso do event loop, memória
+ *     do processo, CPU e tempo de leitura do estado.
+ *
+ * Nada aqui é sorteado. Enquanto não houver amostras, a tela mostra "—".
+ */
 
-interface PerformanceMetrics {
-  responseTime: number; // ms
-  ping: number; // ms
-  entrySpeed: number; // ms
-  latency: number; // ms
-  jitter: number; // ms
-  uptime: number; // %
-  cpuUsage: number; // %
-  memoryUsage: number; // %
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import {
+  Activity,
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle,
+  Clock,
+  Cpu,
+  Database,
+  Server,
+  Wifi,
+  Zap,
+} from 'lucide-react'
+
+import { useAuth } from '@/lib/auth-context'
+import { usePerformance } from '@/hooks/useApi'
+
+const SAMPLE_INTERVAL_MS = 3000
+const WINDOW_SIZE = 20
+
+interface Sample {
+  at: number
+  /** Round-trip em ms, ou `null` quando a requisição falhou. */
+  rttMs: number | null
 }
 
-interface HistoryEntry {
-  timestamp: string;
-  metrics: PerformanceMetrics;
+/** Mede o round-trip real até uma rota leve do próprio app. */
+function useLatencySamples(enabled: boolean) {
+  const [samples, setSamples] = useState<Sample[]>([])
+  const inFlightRef = useRef(false)
+
+  const probe = useCallback(async () => {
+    // Evita empilhar sondas quando a rede está lenta: uma amostra por vez.
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+
+    const start = performance.now()
+
+    try {
+      const response = await fetch(`/api/v1/health?probe=${Date.now()}`, {
+        cache: 'no-store',
+      })
+      // Consome o corpo para cronometrar a resposta completa, não só os headers.
+      await response.arrayBuffer()
+
+      const rttMs = Math.round((performance.now() - start) * 10) / 10
+
+      setSamples((prev) => [...prev, { at: Date.now(), rttMs: response.ok ? rttMs : null }].slice(-WINDOW_SIZE))
+    } catch {
+      setSamples((prev) => [...prev, { at: Date.now(), rttMs: null }].slice(-WINDOW_SIZE))
+    } finally {
+      inFlightRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+
+    void probe()
+    const interval = setInterval(probe, SAMPLE_INTERVAL_MS)
+
+    return () => clearInterval(interval)
+  }, [enabled, probe])
+
+  return { samples, probe }
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null
+
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
+}
+
+function stdDev(values: number[]): number | null {
+  if (values.length < 2) return null
+
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length
+  const variance =
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1)
+
+  return Math.sqrt(variance)
 }
 
 export default function PerformancePage() {
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
-  const router = useRouter();
-  const authCheckedRef = useRef(false);
+  const { isAuthenticated, isLoading: authLoading } = useAuth()
+  const router = useRouter()
+  const authCheckedRef = useRef(false)
 
-  const [metrics, setMetrics] = useState<PerformanceMetrics>({
-    responseTime: 45,
-    ping: 12,
-    entrySpeed: 32,
-    latency: 8,
-    jitter: 2,
-    uptime: 99.8,
-    cpuUsage: 35,
-    memoryUsage: 42,
-  });
+  const { data, error, isValidating, refetch } = usePerformance()
+  const { samples, probe } = useLatencySamples(isAuthenticated)
 
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdate, setLastUpdate] = useState<string>(new Date().toLocaleTimeString('pt-BR'));
-
-  // Verificar autenticação
   useEffect(() => {
-    if (authLoading) return;
-    
+    if (authLoading) return
+
     if (!authCheckedRef.current) {
-      authCheckedRef.current = true;
-      if (!isAuthenticated) {
-        router.push('/login');
-      }
+      authCheckedRef.current = true
+      if (!isAuthenticated) router.push('/login')
     }
-  }, [authLoading, isAuthenticated, router]);
+  }, [authLoading, isAuthenticated, router])
 
-  // Simular métricas de performance
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setMetrics((prev) => ({
-        responseTime: Math.max(20, Math.min(200, prev.responseTime + (Math.random() - 0.5) * 20)),
-        ping: Math.max(5, Math.min(50, prev.ping + (Math.random() - 0.5) * 8)),
-        entrySpeed: Math.max(15, Math.min(100, prev.entrySpeed + (Math.random() - 0.5) * 15)),
-        latency: Math.max(2, Math.min(30, prev.latency + (Math.random() - 0.5) * 5)),
-        jitter: Math.max(0, Math.min(15, prev.jitter + (Math.random() - 0.5) * 2)),
-        uptime: Math.min(100, prev.uptime + (Math.random() - 0.5) * 0.1),
-        cpuUsage: Math.max(10, Math.min(90, prev.cpuUsage + (Math.random() - 0.5) * 10)),
-        memoryUsage: Math.max(15, Math.min(85, prev.memoryUsage + (Math.random() - 0.5) * 8)),
-      }));
+  const network = useMemo(() => {
+    const successful = samples.filter((sample) => sample.rttMs !== null).map((sample) => sample.rttMs as number)
 
-      setLastUpdate(new Date().toLocaleTimeString('pt-BR'));
-    }, 2000);
+    return {
+      count: samples.length,
+      last: successful.length > 0 ? successful[successful.length - 1] : null,
+      ping: median(successful),
+      jitter: stdDev(successful),
+      worst: successful.length > 0 ? Math.max(...successful) : null,
+      availability:
+        samples.length === 0 ? null : Math.round((successful.length / samples.length) * 1000) / 10,
+    }
+  }, [samples])
 
-    return () => clearInterval(interval);
-  }, []);
+  /**
+   * Nota de saúde só é calculada quando há dado suficiente. Um número cheio
+   * baseado em zero amostras seria pior que nenhum número.
+   */
+  const health = useMemo(() => {
+    if (network.ping === null || !data) return null
 
-  // Atualizar histórico
-  useEffect(() => {
-    const historyInterval = setInterval(() => {
-      setHistory((prev) => [
-        {
-          timestamp: new Date().toLocaleTimeString('pt-BR'),
-          metrics: { ...metrics },
-        },
-        ...prev.slice(0, 59),
-      ]);
-    }, 5000);
+    const pingScore = network.ping <= 80 ? 100 : network.ping <= 200 ? 60 : network.ping <= 500 ? 30 : 0
+    const jitterScore =
+      network.jitter === null ? 60 : network.jitter <= 20 ? 100 : network.jitter <= 60 ? 60 : 20
+    const lagScore =
+      data.server.eventLoopLagMs <= 5 ? 100 : data.server.eventLoopLagMs <= 25 ? 60 : 20
+    const memoryScore =
+      data.server.memoryUsagePercentage <= 70 ? 100 : data.server.memoryUsagePercentage <= 88 ? 60 : 20
 
-    return () => clearInterval(historyInterval);
-  }, [metrics]);
+    return Math.round((pingScore + jitterScore + lagScore + memoryScore) / 4)
+  }, [network, data])
 
-  // Função para atualizar métricas manualmente
-  const refreshMetrics = async () => {
-    setRefreshing(true);
-    setTimeout(() => {
-      setMetrics((prev) => ({
-        ...prev,
-        responseTime: Math.random() * 100 + 20,
-        ping: Math.random() * 30 + 5,
-        entrySpeed: Math.random() * 60 + 20,
-      }));
-      setRefreshing(false);
-    }, 1000);
-  };
+  const healthLabel =
+    health === null
+      ? 'Medindo'
+      : health >= 80
+        ? 'Excelente'
+        : health >= 60
+          ? 'Bom'
+          : health >= 40
+            ? 'Aceitável'
+            : 'Ruim'
 
-  // Determinar saúde geral
-  const getHealthStatus = () => {
-    const responseTimeScore = metrics.responseTime <= 50 ? 100 : metrics.responseTime <= 100 ? 50 : 0;
-    const pingScore = metrics.ping <= 15 ? 100 : metrics.ping <= 30 ? 50 : 0;
-    const entrySpeedScore = metrics.entrySpeed <= 40 ? 100 : metrics.entrySpeed <= 70 ? 50 : 0;
-    const avgScore = (responseTimeScore + pingScore + entrySpeedScore) / 3;
-
-    return avgScore;
-  };
-
-  const healthScore = getHealthStatus();
-  const healthStatus = healthScore >= 80 ? 'Excelente' : healthScore >= 60 ? 'Bom' : healthScore >= 40 ? 'Aceitável' : 'Ruim';
-  const healthColor = healthScore >= 80 ? 'text-emerald-400' : healthScore >= 60 ? 'text-cyan-400' : healthScore >= 40 ? 'text-amber-400' : 'text-red-400';
+  const healthColor =
+    health === null
+      ? 'text-slate-400'
+      : health >= 80
+        ? 'text-emerald-400'
+        : health >= 60
+          ? 'text-cyan-400'
+          : health >= 40
+            ? 'text-amber-400'
+            : 'text-red-400'
 
   if (authLoading) {
     return (
       <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
         <div className="text-cyan-400">Carregando...</div>
       </div>
-    );
+    )
   }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white">
-      {/* Header */}
-      <div className="sticky top-0 z-40 bg-gradient-to-b from-slate-950/95 to-slate-900/80 backdrop-blur border-b border-cyan-500/10">
-        <div className="max-w-7xl mx-auto px-4 py-6 flex items-center justify-between">
+      <header className="sticky top-0 z-40 bg-gradient-to-b from-slate-950/95 to-slate-900/80 backdrop-blur border-b border-cyan-500/10">
+        <div className="max-w-7xl mx-auto px-4 py-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <button onClick={() => router.back()} className="p-2 hover:bg-slate-800 rounded-lg transition">
+            <button
+              onClick={() => router.back()}
+              className="p-2 hover:bg-slate-800 rounded-lg transition"
+              aria-label="Voltar"
+            >
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div>
               <h1 className="text-3xl font-bold text-white">Performance</h1>
-              <p className="text-sm text-slate-400 mt-1">Monitoramento de métricas de sistema em tempo real</p>
+              <p className="text-sm text-slate-400 mt-1">
+                Latência medida deste dispositivo e métricas reais do processo do servidor
+              </p>
             </div>
           </div>
           <button
-            onClick={refreshMetrics}
-            disabled={refreshing}
+            onClick={() => {
+              void probe()
+              void refetch()
+            }}
+            disabled={isValidating}
             className="px-4 py-2 bg-cyan-500 hover:bg-cyan-600 text-white rounded-lg font-semibold transition disabled:opacity-50 flex items-center gap-2"
           >
             <Zap className="w-4 h-4" />
-            {refreshing ? 'Atualizando...' : 'Atualizar'}
+            {isValidating ? 'Medindo...' : 'Medir agora'}
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="max-w-7xl mx-auto px-4 py-8">
-        {/* Status Geral */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+      <main className="max-w-7xl mx-auto px-4 py-8 flex flex-col gap-8">
+        {error && (
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+            {error.message}
+          </div>
+        )}
+
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-gradient-to-br from-slate-800 to-slate-900 border border-slate-700 rounded-lg p-8">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-2xl font-bold">Saúde Geral do Sistema</h2>
-              {healthScore >= 80 ? (
+              <h2 className="text-2xl font-bold">Saúde Geral</h2>
+              {health === null ? (
+                <Activity className="w-8 h-8 text-slate-500 animate-pulse" />
+              ) : health >= 80 ? (
                 <CheckCircle className="w-8 h-8 text-emerald-400" />
-              ) : healthScore >= 60 ? (
+              ) : health >= 60 ? (
                 <Activity className="w-8 h-8 text-cyan-400" />
               ) : (
                 <AlertCircle className="w-8 h-8 text-amber-400" />
               )}
             </div>
+
             <div className="mb-6">
               <div className="flex items-end gap-2 mb-2">
-                <span className={`text-5xl font-bold ${healthColor}`}>{healthScore.toFixed(0)}</span>
+                <span className={`text-5xl font-bold ${healthColor}`}>{health ?? '—'}</span>
                 <span className="text-slate-400 mb-2">/100</span>
               </div>
-              <p className={`text-lg font-semibold ${healthColor}`}>{healthStatus}</p>
+              <p className={`text-lg font-semibold ${healthColor}`}>{healthLabel}</p>
             </div>
 
-            {/* Health Bar */}
             <div className="bg-slate-700/50 rounded-full h-3 overflow-hidden mb-4">
               <div
                 className={`h-full transition-all ${
-                  healthScore >= 80
-                    ? 'bg-emerald-500'
-                    : healthScore >= 60
-                      ? 'bg-cyan-500'
-                      : healthScore >= 40
-                        ? 'bg-amber-500'
-                        : 'bg-red-500'
+                  health === null
+                    ? 'bg-slate-600'
+                    : health >= 80
+                      ? 'bg-emerald-500'
+                      : health >= 60
+                        ? 'bg-cyan-500'
+                        : health >= 40
+                          ? 'bg-amber-500'
+                          : 'bg-red-500'
                 }`}
-                style={{ width: `${healthScore}%` }}
+                style={{ width: `${health ?? 0}%` }}
               />
             </div>
 
-            <p className="text-sm text-slate-400">Última atualização: {lastUpdate}</p>
+            <p className="text-sm text-slate-400">
+              {network.count} amostra(s) de rede na janela ·{' '}
+              {data ? `servidor medido em ${new Date(data.measuredAt).toLocaleTimeString('pt-BR')}` : 'aguardando servidor'}
+            </p>
           </div>
 
-          {/* Recomendação */}
-          <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
-            <h3 className="font-bold mb-4 flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-cyan-400" />
-              Para Bom Win Rate
+          <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6 flex flex-col gap-4">
+            <h3 className="font-bold flex items-center gap-2">
+              <Server className="w-5 h-5 text-cyan-400" />
+              Ambiente
             </h3>
-            <div className="space-y-3 text-sm">
-              <div>
-                <p className="text-slate-400">Response Time</p>
-                <p className={metrics.responseTime <= 50 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                  {metrics.responseTime <= 50 ? '✓ Ótimo' : metrics.responseTime <= 100 ? '≈ Bom' : '✗ Ruim'}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">Ideal: &lt;50ms</p>
-              </div>
-              <div>
-                <p className="text-slate-400">Ping</p>
-                <p className={metrics.ping <= 15 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                  {metrics.ping <= 15 ? '✓ Ótimo' : metrics.ping <= 30 ? '≈ Bom' : '✗ Ruim'}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">Ideal: &lt;15ms</p>
-              </div>
-              <div>
-                <p className="text-slate-400">Entry Speed</p>
-                <p className={metrics.entrySpeed <= 40 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                  {metrics.entrySpeed <= 40 ? '✓ Ótimo' : metrics.entrySpeed <= 70 ? '≈ Bom' : '✗ Ruim'}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">Ideal: &lt;40ms</p>
-              </div>
-            </div>
+            <InfoRow label="Fonte de dados" value={data ? (data.data.source === 'backend' ? 'Backend' : 'Simulador local') : '—'} />
+            <InfoRow
+              label="Backend"
+              value={
+                data
+                  ? data.data.backend === 'not_configured'
+                    ? 'Não configurado'
+                    : data.data.backend === 'online'
+                      ? `Online (${data.data.backendLatencyMs ?? '—'} ms)`
+                      : 'Offline'
+                  : '—'
+              }
+            />
+            <InfoRow label="Node" value={data?.server.nodeVersion ?? '—'} />
+            <InfoRow label="Região" value={data?.server.region ?? 'local'} />
+            <InfoRow
+              label="Uptime do processo"
+              value={data ? formatUptime(data.server.uptimeSeconds) : '—'}
+            />
           </div>
-        </div>
+        </section>
 
-        {/* Métricas Principais */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-          <MetricCardComponent
-            label="Response Time"
-            value={metrics.responseTime.toFixed(0)}
-            unit="ms"
-            ideal={50}
-            icon={<Clock className="w-5 h-5" />}
-            color="cyan"
-          />
-          <MetricCardComponent
-            label="Ping"
-            value={metrics.ping.toFixed(0)}
-            unit="ms"
-            ideal={15}
-            icon={<Wifi className="w-5 h-5" />}
-            color="blue"
-          />
-          <MetricCardComponent
-            label="Entry Speed"
-            value={metrics.entrySpeed.toFixed(0)}
-            unit="ms"
-            ideal={40}
-            icon={<Zap className="w-5 h-5" />}
-            color="emerald"
-          />
-          <MetricCardComponent
-            label="Latência"
-            value={metrics.latency.toFixed(0)}
-            unit="ms"
-            ideal={10}
-            icon={<Server className="w-5 h-5" />}
-            color="purple"
-          />
-        </div>
+        <section>
+          <h2 className="text-lg font-bold mb-4">Rede (medida deste dispositivo)</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <MetricCard
+              label="Round-trip atual"
+              value={network.last === null ? '—' : network.last.toFixed(0)}
+              unit="ms"
+              hint="Última resposta completa"
+              good={network.last !== null && network.last <= 120}
+              icon={<Clock className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="Ping (mediana)"
+              value={network.ping === null ? '—' : network.ping.toFixed(0)}
+              unit="ms"
+              hint={`Janela de ${WINDOW_SIZE} amostras`}
+              good={network.ping !== null && network.ping <= 120}
+              icon={<Wifi className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="Jitter"
+              value={network.jitter === null ? '—' : network.jitter.toFixed(1)}
+              unit="ms"
+              hint="Desvio padrão do round-trip"
+              good={network.jitter !== null && network.jitter <= 30}
+              icon={<Activity className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="Sondas bem-sucedidas"
+              value={network.availability === null ? '—' : network.availability.toFixed(0)}
+              unit="%"
+              hint="Na janela atual"
+              good={network.availability !== null && network.availability >= 95}
+              icon={<CheckCircle className="w-5 h-5" />}
+            />
+          </div>
+        </section>
 
-        {/* Métricas Secundárias */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-          <MetricCardComponent
-            label="Jitter"
-            value={metrics.jitter.toFixed(1)}
-            unit="ms"
-            ideal={3}
-            icon={<Activity className="w-5 h-5" />}
-            color="orange"
-          />
-          <MetricCardComponent
-            label="Uptime"
-            value={metrics.uptime.toFixed(2)}
-            unit="%"
-            ideal={99}
-            icon={<CheckCircle className="w-5 h-5" />}
-            color="emerald"
-          />
-          <MetricCardComponent
-            label="CPU Usage"
-            value={metrics.cpuUsage.toFixed(0)}
-            unit="%"
-            ideal={50}
-            icon={<Activity className="w-5 h-5" />}
-            color="red"
-          />
-          <MetricCardComponent
-            label="Memory"
-            value={metrics.memoryUsage.toFixed(0)}
-            unit="%"
-            ideal={60}
-            icon={<Server className="w-5 h-5" />}
-            color="blue"
-          />
-        </div>
+        <section>
+          <h2 className="text-lg font-bold mb-4">Servidor</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <MetricCard
+              label="Atraso do event loop"
+              value={data ? data.server.eventLoopLagMs.toFixed(1) : '—'}
+              unit="ms"
+              hint="Fila de execução do processo"
+              good={!!data && data.server.eventLoopLagMs <= 10}
+              icon={<Activity className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="CPU do processo"
+              value={data?.server.cpuLoadPercentage != null ? data.server.cpuLoadPercentage.toFixed(0) : '—'}
+              unit="%"
+              hint="Amostra de 100 ms"
+              good={!!data && (data.server.cpuLoadPercentage ?? 0) <= 70}
+              icon={<Cpu className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="Heap em uso"
+              value={data ? data.server.memoryUsagePercentage.toFixed(0) : '—'}
+              unit="%"
+              hint={data ? `${data.server.heapUsedMb} de ${data.server.heapTotalMb} MB` : ''}
+              good={!!data && data.server.memoryUsagePercentage <= 80}
+              icon={<Server className="w-5 h-5" />}
+            />
+            <MetricCard
+              label="Leitura do estado"
+              value={data ? data.storage.readMs.toFixed(1) : '—'}
+              unit="ms"
+              hint={data ? `${data.storage.positions} posição(ões), ${data.storage.trades} trade(s)` : ''}
+              good={!!data && data.storage.readMs <= 20}
+              icon={<Database className="w-5 h-5" />}
+            />
+          </div>
+        </section>
 
-        {/* Recomendações */}
-        <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6 mb-8">
+        <section className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
           <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
             <AlertCircle className="w-5 h-5 text-cyan-400" />
-            Recomendações
+            Diagnóstico
           </h2>
-          <div className="space-y-3">
-            {metrics.responseTime > 100 && (
-              <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-400 text-sm flex items-start gap-2">
-                <span>⚠️</span>
-                <div>
-                  <p className="font-semibold">Response Time Elevado</p>
-                  <p className="text-xs mt-1">Response time acima de 100ms pode prejudicar seu win rate. Verifique sua conexão ou servidor.</p>
-                </div>
-              </div>
+          <div className="flex flex-col gap-3">
+            {network.count === 0 && <Notice tone="neutral" title="Coletando amostras" body="Aguarde alguns segundos para as primeiras medições de rede." />}
+
+            {network.availability !== null && network.availability < 100 && (
+              <Notice
+                tone="danger"
+                title="Sondas falhando"
+                body={`${(100 - network.availability).toFixed(0)}% das requisições da janela não completaram. Verifique a conexão ou se o servidor reiniciou.`}
+              />
             )}
 
-            {metrics.ping > 30 && (
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-amber-400 text-sm flex items-start gap-2">
-                <span>⚡</span>
-                <div>
-                  <p className="font-semibold">Ping Elevado</p>
-                  <p className="text-xs mt-1">Ping acima de 30ms pode causar atrasos nas execuções. Considere trocar de servidor ou ISP.</p>
-                </div>
-              </div>
+            {network.ping !== null && network.ping > 200 && (
+              <Notice
+                tone="warning"
+                title="Latência alta"
+                body={`Ping mediano de ${network.ping.toFixed(0)} ms. Ordens enviadas por esta conexão chegam com atraso perceptível.`}
+              />
             )}
 
-            {metrics.entrySpeed > 70 && (
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-amber-400 text-sm flex items-start gap-2">
-                <span>🚀</span>
-                <div>
-                  <p className="font-semibold">Entry Speed Lenta</p>
-                  <p className="text-xs mt-1">Velocidade de entrada acima de 70ms pode resultar em slippage. Otimize sua rede ou upgrade de hardware.</p>
-                </div>
-              </div>
+            {network.jitter !== null && network.jitter > 60 && (
+              <Notice
+                tone="warning"
+                title="Conexão instável"
+                body={`Jitter de ${network.jitter.toFixed(0)} ms. A variação é grande o bastante para tornar o tempo de execução imprevisível.`}
+              />
             )}
 
-            {metrics.cpuUsage > 80 && (
-              <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-400 text-sm flex items-start gap-2">
-                <span>🔥</span>
-                <div>
-                  <p className="font-semibold">CPU Sobrecarregada</p>
-                  <p className="text-xs mt-1">CPU em uso elevado pode impactar performance. Feche aplicações desnecessárias ou reinicie o sistema.</p>
-                </div>
-              </div>
+            {data && data.server.eventLoopLagMs > 25 && (
+              <Notice
+                tone="warning"
+                title="Event loop congestionado"
+                body={`Atraso de ${data.server.eventLoopLagMs.toFixed(1)} ms na fila do processo. Requisições ficam esperando antes de começar a ser processadas.`}
+              />
             )}
 
-            {metrics.memoryUsage > 80 && (
-              <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-400 text-sm flex items-start gap-2">
-                <span>💾</span>
-                <div>
-                  <p className="font-semibold">Memória Crítica</p>
-                  <p className="text-xs mt-1">Memória em uso acima de 80%. Libere espaço ou reinicie o navegador para melhor performance.</p>
-                </div>
-              </div>
+            {data && data.server.memoryUsagePercentage > 88 && (
+              <Notice
+                tone="danger"
+                title="Heap perto do limite"
+                body={`${data.server.heapUsedMb} MB de ${data.server.heapTotalMb} MB em uso. Pausas de garbage collection começam a afetar a latência.`}
+              />
             )}
 
-            {metrics.responseTime <= 50 && metrics.ping <= 15 && metrics.entrySpeed <= 40 && (
-              <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-3 text-emerald-400 text-sm flex items-start gap-2">
-                <span>✓</span>
-                <div>
-                  <p className="font-semibold">Sistema Ótimo</p>
-                  <p className="text-xs mt-1">Suas métricas estão excelentes! Condições perfeitas para operações com bom win rate.</p>
-                </div>
-              </div>
+            {data && data.data.backend === 'offline' && (
+              <Notice
+                tone="danger"
+                title="Backend offline"
+                body="O backend está configurado mas não respondeu. Os preços estão vindo do simulador local."
+              />
+            )}
+
+            {data && data.data.backend === 'not_configured' && (
+              <Notice
+                tone="neutral"
+                title="Sem backend conectado"
+                body="Os preços vêm do simulador determinístico local. Configure BACKEND_URL para operar com dados de mercado reais."
+              />
+            )}
+
+            {health !== null && health >= 80 && (
+              <Notice
+                tone="success"
+                title="Condições boas"
+                body="Latência, jitter e carga do servidor estão dentro das faixas confortáveis para operar."
+              />
             )}
           </div>
-        </div>
-
-        {/* Guia de Referência */}
-        <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-6">
-          <h2 className="text-lg font-bold mb-4">Guia de Referência</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-            <div>
-              <p className="font-semibold text-emerald-400 mb-2">Excelente (Ideal para Trading)</p>
-              <ul className="text-slate-400 space-y-1 text-xs">
-                <li>• Response Time: &lt;50ms</li>
-                <li>• Ping: &lt;15ms</li>
-                <li>• Entry Speed: &lt;40ms</li>
-                <li>• Jitter: &lt;3ms</li>
-              </ul>
-            </div>
-            <div>
-              <p className="font-semibold text-amber-400 mb-2">Aceitável (Performance Reduzida)</p>
-              <ul className="text-slate-400 space-y-1 text-xs">
-                <li>• Response Time: 50-100ms</li>
-                <li>• Ping: 15-30ms</li>
-                <li>• Entry Speed: 40-70ms</li>
-                <li>• Jitter: 3-8ms</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </div>
+        </section>
+      </main>
     </div>
-  );
+  )
 }
 
-function MetricCardComponent({
+function formatUptime(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}min`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ${minutes % 60}min`
+
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 text-sm">
+      <span className="text-slate-400">{label}</span>
+      <span className="font-semibold text-white text-right">{value}</span>
+    </div>
+  )
+}
+
+function MetricCard({
   label,
   value,
   unit,
-  ideal,
+  hint,
+  good,
   icon,
-  color,
 }: {
-  label: string;
-  value: string;
-  unit: string;
-  ideal: number;
-  icon: React.ReactNode;
-  color: string;
+  label: string
+  value: string
+  unit: string
+  hint?: string
+  good: boolean
+  icon: React.ReactNode
 }) {
-  const numValue = parseFloat(value);
-  const isGood = numValue <= ideal || (label.includes('Uptime') && numValue >= ideal);
-  
-  const bgColor = isGood ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-amber-500/10 border-amber-500/20';
-  const textColor = isGood ? 'text-emerald-400' : 'text-amber-400';
+  const isPending = value === '—'
+
+  const bgColor = isPending
+    ? 'bg-slate-800/50 border-slate-700/50'
+    : good
+      ? 'bg-emerald-500/10 border-emerald-500/20'
+      : 'bg-amber-500/10 border-amber-500/20'
+
+  const textColor = isPending ? 'text-slate-400' : good ? 'text-emerald-400' : 'text-amber-400'
 
   return (
     <div className={`p-4 rounded-lg border ${bgColor}`}>
@@ -421,9 +504,35 @@ function MetricCardComponent({
       </div>
       <div className="flex items-baseline gap-1 mb-2">
         <span className={`text-2xl font-bold ${textColor}`}>{value}</span>
-        <span className="text-xs text-slate-500">{unit}</span>
+        {!isPending && <span className="text-xs text-slate-500">{unit}</span>}
       </div>
-      <p className="text-xs text-slate-500">Ideal: {ideal}{unit}</p>
+      {hint && <p className="text-xs text-slate-500">{hint}</p>}
     </div>
-  );
+  )
+}
+
+function Notice({
+  tone,
+  title,
+  body,
+}: {
+  tone: 'success' | 'warning' | 'danger' | 'neutral'
+  title: string
+  body: string
+}) {
+  const styles =
+    tone === 'success'
+      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+      : tone === 'warning'
+        ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+        : tone === 'danger'
+          ? 'bg-red-500/10 border-red-500/30 text-red-400'
+          : 'bg-slate-700/30 border-slate-600/30 text-slate-300'
+
+  return (
+    <div className={`rounded-lg border p-3 text-sm ${styles}`}>
+      <p className="font-semibold">{title}</p>
+      <p className="text-xs mt-1 opacity-90">{body}</p>
+    </div>
+  )
 }

@@ -35,6 +35,21 @@ const STORE_FILE = path.join(DATA_DIR, 'trading.json')
 export type TradingMode = 'MANUAL' | 'AUTOMATIC'
 export type ExecutionMode = 'PAPER' | 'LIVE'
 
+export interface TelegramState {
+  /** Token do bot. Fica só no servidor — a rota devolve apenas um resumo. */
+  botToken?: string
+  chatId?: string
+  botUsername?: string
+  connectedAt?: string
+  notificationSettings: {
+    alerts: boolean
+    signals: boolean
+    positions: boolean
+    dailyReport: boolean
+    criticalAlerts: boolean
+  }
+}
+
 export interface TradingState {
   version: number
   updatedAt: string
@@ -47,6 +62,10 @@ export interface TradingState {
   alerts: Alert[]
   alertEvents: AlertEvent[]
   settings: UserSettings
+  /** Ids do catálogo de cidades que o usuário acompanha. */
+  cities: string[]
+  /** Configuração do Telegram. `botToken` nunca sai do servidor. */
+  telegram: TelegramState
   /** Decisão tomada em cada sinal, no modo manual. */
   signalDecisions: Record<string, 'APPROVED' | 'REJECTED' | 'EXECUTED'>
 }
@@ -91,6 +110,18 @@ function defaultSettings(): UserSettings {
   }
 }
 
+function defaultTelegram(): TelegramState {
+  return {
+    notificationSettings: {
+      alerts: true,
+      signals: true,
+      positions: true,
+      dailyReport: false,
+      criticalAlerts: true,
+    },
+  }
+}
+
 /**
  * Estado inicial em modo PAPER: caixa de simulação e nenhuma posição aberta.
  * Começar vazio é intencional — números inventados na primeira abertura dariam
@@ -110,6 +141,8 @@ function initialState(): TradingState {
     alerts: [],
     alertEvents: [],
     settings: defaultSettings(),
+    cities: [],
+    telegram: defaultTelegram(),
     signalDecisions: {},
   }
 }
@@ -135,6 +168,15 @@ async function readRaw(): Promise<TradingState> {
       trades: parsed.trades ?? [],
       alerts: parsed.alerts ?? [],
       alertEvents: parsed.alertEvents ?? [],
+      cities: parsed.cities ?? [],
+      telegram: {
+        ...base.telegram,
+        ...(parsed.telegram ?? {}),
+        notificationSettings: {
+          ...base.telegram.notificationSettings,
+          ...(parsed.telegram?.notificationSettings ?? {}),
+        },
+      },
       signalDecisions: parsed.signalDecisions ?? {},
     }
   } catch (error) {

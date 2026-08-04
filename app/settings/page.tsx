@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
-import { useTelegram } from '@/hooks/useTelegram';
+import { useTelegram, type TelegramNotificationSettings } from '@/hooks/useTelegram';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useRouter } from 'next/navigation';
@@ -10,7 +10,6 @@ import { useRouter } from 'next/navigation';
 export default function SettingsPage() {
   const router = useRouter();
   const { user, logout } = useAuth();
-  const { isConnected, connectTelegram, disconnectTelegram, isSending } = useTelegram();
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const handleLogout = async () => {
@@ -65,77 +64,7 @@ export default function SettingsPage() {
           </Card>
 
           {/* Telegram Integration */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Integração Telegram</CardTitle>
-              <CardDescription>Receba notificações via Telegram</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between p-4 border border-slate-200 rounded-lg bg-slate-50">
-                <div>
-                  <p className="font-medium text-slate-900">Status da Conexão</p>
-                  <p className={`text-sm ${isConnected ? 'text-green-600' : 'text-gray-600'}`}>
-                    {isConnected ? '🟢 Conectado' : '⚪ Desconectado'}
-                  </p>
-                </div>
-
-                {isConnected ? (
-                  <button
-                    onClick={() => disconnectTelegram()}
-                    disabled={isSending}
-                    className="px-4 py-2 bg-red-50 text-red-600 rounded-md text-sm font-medium hover:bg-red-100 disabled:opacity-50 transition-colors"
-                  >
-                    {isSending ? 'Desconectando...' : 'Desconectar'}
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => connectTelegram('seu-token-aqui')}
-                    disabled={isSending}
-                    className="px-4 py-2 bg-blue-50 text-blue-600 rounded-md text-sm font-medium hover:bg-blue-100 disabled:opacity-50 transition-colors"
-                  >
-                    {isSending ? 'Conectando...' : 'Conectar'}
-                  </button>
-                )}
-              </div>
-
-              <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
-                <p className="text-sm text-blue-900">
-                  <strong>Como conectar:</strong> Faça login em sua conta Telegram e autorize o bot para receber alertas em tempo real.
-                </p>
-              </div>
-
-              {isConnected && (
-                <>
-                  <div className="pt-4 space-y-3">
-                    <h4 className="font-medium text-slate-900">Notificações</h4>
-                    <label className="flex items-center gap-3">
-                      <input type="checkbox" defaultChecked className="w-4 h-4" />
-                      <span className="text-sm text-slate-700">Alertas de Preço</span>
-                    </label>
-                    <label className="flex items-center gap-3">
-                      <input type="checkbox" defaultChecked className="w-4 h-4" />
-                      <span className="text-sm text-slate-700">Sinais de Trading</span>
-                    </label>
-                    <label className="flex items-center gap-3">
-                      <input type="checkbox" defaultChecked className="w-4 h-4" />
-                      <span className="text-sm text-slate-700">Execução de Posições</span>
-                    </label>
-                    <label className="flex items-center gap-3">
-                      <input type="checkbox" defaultChecked className="w-4 h-4" />
-                      <span className="text-sm text-slate-700">Relatório Diário</span>
-                    </label>
-                  </div>
-
-                  <button
-                    disabled
-                    className="w-full px-4 py-2 bg-slate-100 text-slate-600 rounded-md text-sm font-medium cursor-not-allowed"
-                  >
-                    Salvar Preferências (Em Breve)
-                  </button>
-                </>
-              )}
-            </CardContent>
-          </Card>
+          <TelegramCard />
 
           {/* Preferences */}
           <Card>
@@ -255,5 +184,208 @@ export default function SettingsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+const NOTIFICATION_LABELS: Array<{ key: keyof TelegramNotificationSettings; label: string }> = [
+  { key: 'alerts', label: 'Alertas de preço disparados' },
+  { key: 'signals', label: 'Novos sinais gerados' },
+  { key: 'positions', label: 'Abertura e fechamento de posições' },
+  { key: 'criticalAlerts', label: 'Alertas críticos de risco' },
+  { key: 'dailyReport', label: 'Relatório diário' },
+];
+
+/**
+ * Card do Telegram ligado à API real. Conectar exige token do @BotFather e o
+ * chat ID: o servidor valida os dois enviando uma mensagem de verdade antes de
+ * salvar, então "Conectado" aqui significa que a notificação chega mesmo.
+ */
+function TelegramCard() {
+  const {
+    isConnected,
+    botUsername,
+    chatId,
+    notificationSettings,
+    connectTelegram,
+    disconnectTelegram,
+    updateSettings,
+    sendTestMessage,
+    isSending,
+    isUpdatingSettings,
+    isLoading,
+  } = useTelegram();
+
+  const [botToken, setBotToken] = useState('');
+  const [chatIdInput, setChatIdInput] = useState('');
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
+
+  const handleConnect = async () => {
+    setFeedback(null);
+    const result = await connectTelegram(botToken, chatIdInput);
+
+    if (result.ok) {
+      setBotToken('');
+      setChatIdInput('');
+      setFeedback({ tone: 'ok', message: 'Conectado. Uma mensagem de confirmação foi enviada.' });
+    } else {
+      setFeedback({ tone: 'error', message: result.message ?? 'Não foi possível conectar.' });
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setFeedback(null);
+    const result = await disconnectTelegram();
+
+    setFeedback(
+      result.ok
+        ? { tone: 'ok', message: 'Telegram desconectado e token removido.' }
+        : { tone: 'error', message: result.message ?? 'Não foi possível desconectar.' },
+    );
+  };
+
+  const handleTest = async () => {
+    setFeedback(null);
+    const result = await sendTestMessage();
+
+    setFeedback(
+      result.ok
+        ? { tone: 'ok', message: 'Mensagem de teste entregue.' }
+        : { tone: 'error', message: result.message ?? 'A mensagem não foi entregue.' },
+    );
+  };
+
+  const handleToggle = async (key: keyof TelegramNotificationSettings, value: boolean) => {
+    setFeedback(null);
+    const result = await updateSettings({ [key]: value });
+
+    if (!result.ok) {
+      setFeedback({ tone: 'error', message: result.message ?? 'Preferência não salva.' });
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Integração Telegram</CardTitle>
+        <CardDescription>Receba alertas, sinais e execuções no seu Telegram</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex items-center justify-between gap-4 p-4 border border-slate-200 rounded-lg bg-slate-50">
+          <div>
+            <p className="font-medium text-slate-900">Status da conexão</p>
+            <p className={`text-sm ${isConnected ? 'text-green-600' : 'text-slate-600'}`}>
+              {isLoading
+                ? 'Verificando...'
+                : isConnected
+                  ? `Conectado a @${botUsername} · chat ${chatId}`
+                  : 'Desconectado'}
+            </p>
+          </div>
+
+          {isConnected && (
+            <div className="flex gap-2">
+              <button
+                onClick={handleTest}
+                disabled={isSending}
+                className="px-3 py-2 bg-blue-50 text-blue-600 rounded-md text-sm font-medium hover:bg-blue-100 disabled:opacity-50 transition-colors"
+              >
+                {isSending ? 'Enviando...' : 'Testar'}
+              </button>
+              <button
+                onClick={handleDisconnect}
+                disabled={isSending}
+                className="px-3 py-2 bg-red-50 text-red-600 rounded-md text-sm font-medium hover:bg-red-100 disabled:opacity-50 transition-colors"
+              >
+                Desconectar
+              </button>
+            </div>
+          )}
+        </div>
+
+        {feedback && (
+          <p
+            className={`text-sm rounded-md border p-3 ${
+              feedback.tone === 'ok'
+                ? 'border-green-200 bg-green-50 text-green-800'
+                : 'border-red-200 bg-red-50 text-red-800'
+            }`}
+          >
+            {feedback.message}
+          </p>
+        )}
+
+        {!isConnected && (
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="bot-token" className="text-sm font-medium text-slate-700">
+                Token do bot
+              </label>
+              <Input
+                id="bot-token"
+                type="password"
+                autoComplete="off"
+                placeholder="123456789:AA..."
+                value={botToken}
+                onChange={(event) => setBotToken(event.target.value)}
+                className="mt-1"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="chat-id" className="text-sm font-medium text-slate-700">
+                Chat ID
+              </label>
+              <Input
+                id="chat-id"
+                inputMode="numeric"
+                placeholder="123456789"
+                value={chatIdInput}
+                onChange={(event) => setChatIdInput(event.target.value)}
+                className="mt-1"
+              />
+            </div>
+
+            <button
+              onClick={handleConnect}
+              disabled={isSending || !botToken.trim() || !chatIdInput.trim()}
+              className="w-full px-4 py-2 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
+            >
+              {isSending ? 'Validando com o Telegram...' : 'Conectar'}
+            </button>
+
+            <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-900">
+              <p className="font-semibold mb-1">Como obter os dados</p>
+              <ol className="list-decimal list-inside space-y-1 text-xs">
+                <li>{'Crie um bot com o @BotFather e copie o token.'}</li>
+                <li>{'Envie /start para o seu bot no Telegram.'}</li>
+                <li>{'Pegue o chat ID com o @userinfobot e cole acima.'}</li>
+              </ol>
+              <p className="text-xs mt-2 opacity-80">
+                O token é guardado apenas no servidor e nunca é devolvido para o navegador.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {isConnected && notificationSettings && (
+          <div className="pt-2 space-y-3">
+            <h4 className="font-medium text-slate-900">Notificações</h4>
+            {NOTIFICATION_LABELS.map(({ key, label }) => (
+              <label key={key} className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4"
+                  checked={notificationSettings[key]}
+                  disabled={isUpdatingSettings}
+                  onChange={(event) => handleToggle(key, event.target.checked)}
+                />
+                <span className="text-sm text-slate-700">{label}</span>
+              </label>
+            ))}
+            <p className="text-xs text-slate-500">As alterações são salvas automaticamente.</p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

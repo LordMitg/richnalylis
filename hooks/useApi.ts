@@ -241,3 +241,155 @@ export interface TradesQuery {
 export function useTrades(query: TradesQuery = {}, intervalMs = 15_000) {
   return useApiPolling<TradesPayload>(`/api/v1/trades${buildQuery(query)}`, intervalMs)
 }
+
+export interface CityWeather {
+  temperature: number
+  temperatureMin: number
+  temperatureMax: number
+  humidity: number
+  windSpeed: number
+  windDirection: string
+  precipitation: number
+  pressure: number
+  feelsLike: number
+  condition: 'clear' | 'cloudy' | 'rainy' | 'stormy'
+  observedAt: string
+}
+
+export interface CityEntry {
+  id: string
+  name: string
+  region: string
+  country: string
+  latitude: number
+  longitude: number
+  weather: CityWeather | null
+  totalTrades: number
+  wins: number
+  losses: number
+  winRate: number
+  profit: number
+}
+
+export interface CitiesPayload {
+  cities: CityEntry[]
+  catalog: Array<{
+    id: string
+    name: string
+    region: string
+    country: string
+    latitude: number
+    longitude: number
+  }>
+  stats: {
+    totalCities: number
+    activeCities: number
+    totalTrades: number
+    avgWinRate: number
+    totalProfit: number
+    weatherAvailable: boolean
+  }
+}
+
+/**
+ * Cidades acompanhadas. O clima é cacheado 5 min no servidor, então revalidar
+ * a cada minuto é suficiente para acompanhar a leitura mais recente.
+ */
+export function useCities(intervalMs = 60_000) {
+  return useApiPolling<CitiesPayload>('/api/v1/cities', intervalMs)
+}
+
+export interface PerformancePayload {
+  server: {
+    uptimeSeconds: number
+    heapUsedMb: number
+    heapTotalMb: number
+    rssMb: number
+    memoryUsagePercentage: number
+    eventLoopLagMs: number
+    cpuLoadPercentage: number | null
+    nodeVersion: string
+    region: string | null
+  }
+  data: {
+    source: 'backend' | 'simulator'
+    backend: 'not_configured' | 'online' | 'offline'
+    backendLatencyMs: number | null
+  }
+  storage: {
+    readMs: number
+    positions: number
+    trades: number
+  }
+  measuredAt: string
+}
+
+/** Métricas de performance medidas no servidor a cada requisição. */
+export function usePerformance(intervalMs = 5000) {
+  return useApiPolling<PerformancePayload>('/api/v1/performance', intervalMs)
+}
+
+export interface RiskExposure {
+  positionId: string
+  symbol: string
+  type: 'LONG' | 'SHORT'
+  signedExposure: number
+  grossExposure: number
+  weight: number
+  volatilityDaily: number
+  riskContribution: number
+  deltaPerPercent: number
+}
+
+export interface RiskPayload {
+  hasPositions: boolean
+  positionCount: number
+  grossExposure: number
+  netExposure: number
+  concentration: {
+    herfindahlIndex: number
+    maxWeight: number
+    maxSymbol: string | null
+    top3Concentration: number
+    equivalentPositions: number
+    level: 'baixa' | 'moderada' | 'alta'
+    isConcentrated: boolean
+  } | null
+  volatility: {
+    dailyPercentage: number
+    annualizedPercentage: number
+    observations: number
+  } | null
+  tailRisk: {
+    historicalVar95: number
+    historicalVar99: number
+    conditionalVar95: number
+    cornishFisherVar99: number
+    worstObserved: number
+    skewness: number
+    excessKurtosis: number
+    tailIndex: number | null
+  } | null
+  correlation: {
+    symbols: string[]
+    matrix: number[][]
+    averagePairwise: number
+    highestPair: { a: string; b: string; value: number } | null
+  } | null
+  exposures: RiskExposure[]
+  stressScenarios: Array<{
+    id: string
+    description: string
+    impactValue: number
+    impactPercentage: number
+    affectedPositions: number
+    criticalSymbol: string | null
+  }>
+  observations: string[]
+  measuredAt: string
+}
+
+/** Risco avançado calculado sobre as posições abertas reais. */
+export function useRisk(intervalMs = 30_000) {
+  return useApiPolling<RiskPayload>('/api/v1/risk', intervalMs)
+}
