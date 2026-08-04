@@ -90,6 +90,7 @@ import {
   type TemperatureBucket,
   type TemperatureMarket,
 } from '@/lib/server/polymarket'
+import type { EdgeAction, EdgeSignal } from '@/lib/types'
 
 // ============================================================================
 // PARÂMETROS DE DECISÃO
@@ -169,93 +170,16 @@ export const DEFAULT_CONFIG: EdgeEngineConfig = {
   limits: DEFAULT_LIMITS,
 }
 
-export type EdgeAction = 'BUY' | 'SKIP'
-
-export interface EdgeSignal {
-  id: string
-  eventSlug: string
-  eventTitle: string
-  cityLabel: string
-  stationId: string
-  stationCode: string
-  stationName: string
-  targetDate: string
-  unit: 'C' | 'F'
-  bucketLabel: string
-  tokenId: string
-  conditionId: string
-  marketSlug: string
-  action: EdgeAction
-
-  /** Probabilidade do modelo (0–1). */
-  modelProbability: number
-  /** Probabilidade implícita no preço (0–1). */
-  marketProbability: number
-  /** Preço médio de execução para o tamanho recomendado. */
-  executionPrice: number
-  /** Vantagem em pontos de probabilidade, já líquida de custo de execução. */
-  edge: number
-  /** Edge bruto antes de descontar custos. */
-  grossEdge: number
-  /** Edge relativo ao preço. */
-  edgeRatio: number
-
-  /** Fração da banca recomendada. */
-  stakeFraction: number
-  /** Contratos recomendados. */
-  recommendedShares: number
-  /** Desembolso previsto. */
-  estimatedCost: number
-  /** Retorno se acertar. */
-  potentialProfit: number
-  /** Perda se errar (o desembolso inteiro). */
-  potentialLoss: number
-
-  /** Confiança consolidada 0–100. */
-  confidence: number
-  /** Fração de Kelly antes do fracionamento. */
-  rawKelly: number
-
-  liquidity: {
-    score: number
-    spread: number | null
-    slippage: number
-    bidDepth: number
-    askDepth: number
-    roundTripCost: number
-    hasExit: boolean
-  }
-
-  forecast: {
-    mean: number
-    median: number
-    standardDeviation: number
-    p10: number
-    p90: number
-    memberCount: number
-    interModelDisagreement: number
-    biasCorrection: number
-    horizonDays: number
-    models: Array<{ model: string; mean: number; memberCount: number }>
-  }
-
-  observation: {
-    available: boolean
-    maxSoFar: number | null
-    guaranteedFloor: number | null
-    latest: number | null
-    latestAt: string | null
-    dayProgress: number | null
-    source: string | null
-    /** Faixas eliminadas por já serem impossíveis. */
-    deadBucketsExcluded: number
-  }
-
-  hoursToClose: number | null
-  /** Motivos de recusa, quando `action === 'SKIP'`. */
-  reasons: string[]
-  createdAt: string
-}
+/**
+ * `EdgeAction` e `EdgeSignal` moraram aqui até serem movidos para `lib/types.ts`.
+ *
+ * O motivo é concreto: este módulo é `server-only`, e a interface de sinais
+ * precisa do mesmo tipo. Importar daqui de um Client Component quebra o build;
+ * manter uma cópia paralela na UI garante divergência na primeira mudança de
+ * campo. Com a definição em `lib/types.ts`, existe uma fonte única e o
+ * re-export abaixo preserva todos os pontos de importação já existentes.
+ */
+export type { EdgeAction, EdgeSignal }
 
 // ============================================================================
 // KELLY

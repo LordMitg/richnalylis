@@ -609,6 +609,78 @@ export async function getMarketBySlug(slug: string): Promise<TemperatureMarket |
 }
 
 // ============================================================================
+// RESOLUÇÃO
+// ============================================================================
+
+export interface MarketResolution {
+  marketSlug: string
+  closed: boolean
+  /** Preço final do "Yes" (0–1) segundo a Gamma. */
+  yesPrice: number | null
+  /** `true` quando o preço já é conclusivo (≥ 0.99 ou ≤ 0.01). */
+  conclusive: boolean
+  outcome: 'YES' | 'NO' | null
+}
+
+/**
+ * Estado de resolução de UMA faixa, consultado direto no endpoint de mercados.
+ *
+ * Existe porque `discoverTemperatureMarkets` e `getMarketBySlug` descartam
+ * eventos com `closed: true` — comportamento correto para operar, e inútil para
+ * liquidar: exatamente quando preciso saber o resultado, o evento já fechou e
+ * desapareceu da descoberta. Sem esta consulta, uma posição aberta ficaria presa
+ * para sempre à espera de um mercado que o motor não vê mais.
+ *
+ * Uso o preço final como fonte de verdade em vez da máxima observada por uma
+ * razão: é o mercado que paga. Se a Polymarket resolveu contra a leitura que eu
+ * mediria, o dinheiro segue a resolução dela, e meu histórico precisa refletir o
+ * caixa real — não o que eu acho que deveria ter acontecido.
+ *
+ * `conclusive: false` significa "ainda não sei". Nesse caso a posição fica
+ * aberta: liquidar por chute produziria uma estatística de calibração falsa.
+ */
+export async function getMarketResolution(
+  marketSlug: string,
+): Promise<MarketResolution | null> {
+  if (!marketSlug) return null
+
+  const markets = await fetchJson<GammaMarket[]>(
+    `${GAMMA_BASE}/markets?slug=${encodeURIComponent(marketSlug)}`,
+    `Gamma resolução ${marketSlug}`,
+    // Resolução não muda depois de decidida; 2 min evitam repetir a consulta
+    // para cada posição da mesma cidade no mesmo ciclo de liquidação.
+    TTL.MARKETS,
+  )
+
+  if (!Array.isArray(markets) || markets.length === 0) return null
+
+  const market = markets[0]
+
+  const outcomes = parseJsonArrayField(market.outcomes).map((value) =>
+    typeof value === 'string' ? value.toLowerCase() : '',
+  )
+  const prices = parseJsonArrayField(market.outcomePrices)
+
+  const yesIndex = outcomes.indexOf('yes')
+  const indexOfYes = yesIndex >= 0 ? yesIndex : 0
+
+  const yesPrice = toFiniteNumber(prices[indexOfYes])
+
+  const closed = market.closed === true
+
+  const conclusive =
+    closed && yesPrice !== null && (yesPrice >= 0.99 || yesPrice <= 0.01)
+
+  return {
+    marketSlug,
+    closed,
+    yesPrice,
+    conclusive,
+    outcome: conclusive ? (yesPrice !== null && yesPrice >= 0.99 ? 'YES' : 'NO') : null,
+  }
+}
+
+// ============================================================================
 // LIVRO DE OFERTAS
 // ============================================================================
 
