@@ -193,9 +193,20 @@ export function parseBucketLabel(
 
   if (!cleaned) return null
 
-  // Todos os números presentes no rótulo, aceitando negativos (Wellington
-  // chega a faixas baixas; cidades de inverno podem ir a negativo).
-  const numbers = [...cleaned.matchAll(/-?\d+(?:\.\d+)?/g)]
+  /**
+   * Todos os números do rótulo, aceitando negativos reais (Wellington no inverno,
+   * cidades continentais) sem confundir o hífen que separa um intervalo.
+   *
+   * O lookbehind `(?<![\d.])` é o detalhe crítico: em "90-91°F" o `-` vem logo
+   * depois do dígito `0`, então não é sinal negativo e sim separador — a regex o
+   * ignora e lê `91`. Já em "-5°C" e em "-5--3°C" o `-` aparece no início ou
+   * depois de outro `-`, onde é sinal legítimo e é preservado.
+   *
+   * Sem esse cuidado, "90-91" virava [90, -91] e a faixa saía como
+   * [-91.5, 90.5]: praticamente nenhum membro do ensemble caía dentro dela e a
+   * probabilidade de toda a escada colapsava para perto de zero.
+   */
+  const numbers = [...cleaned.matchAll(/(?<![\d.])-?\d+(?:\.\d+)?/g)]
     .map((match) => Number(match[0]))
     .filter((value) => Number.isFinite(value))
 
