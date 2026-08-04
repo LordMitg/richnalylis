@@ -1,0 +1,62 @@
+"""Database module for ORM, connections, and data access."""
+
+from app.db.base import Base
+from app.db.connection import DatabaseConnection, get_db
+from app.db.models import (
+    AuditLog,
+    Backtest,
+    HealthCheckLog,
+    Market,
+    MarketData,
+    MarketRegimeDetection,
+    Model,
+    Order,
+    Portfolio,
+    PortfolioAction,
+    PortfolioMetrics,
+    Position,
+    Prediction,
+    RiskMetrics,
+    User,
+)
+from app.db.repository import (
+    AuditLogRepository,
+    BacktestRepository,
+    BaseRepository,
+    MarketRepository,
+    OrderRepository,
+    PortfolioRepository,
+    PredictionRepository,
+    RepositoryFactory,
+    UserRepository,
+)
+
+__all__ = [
+    "Base",
+    "DatabaseConnection",
+    "get_db",
+    "User",
+    "Market",
+    "Order",
+    "Position",
+    "Portfolio",
+    "PortfolioAction",
+    "PortfolioMetrics",
+    "Prediction",
+    "Model",
+    "RiskMetrics",
+    "MarketData",
+    "MarketRegimeDetection",
+    "Backtest",
+    "AuditLog",
+    "HealthCheckLog",
+    "BaseRepository",
+    "UserRepository",
+    "MarketRepository",
+    "OrderRepository",
+    "PortfolioRepository",
+    "PredictionRepository",
+    "BacktestRepository",
+    "AuditLogRepository",
+    "RepositoryFactory",
+]

@@ -1,0 +1,191 @@
+'use client'
+
+import { useState } from 'react'
+import { Eye, EyeOff, Lock, AlertCircle, Loader } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+
+interface LoginScreenProps {
+  onLoginSuccess: () => void
+}
+
+export function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [error, setError] = useState('')
+  const [isLoading, setIsLoading] = useState(false)
+
+  const handleLogin = () => {
+    setError('')
+
+    if (!password) {
+      setError('Senha é obrigatória')
+      return
+    }
+
+    setIsLoading(true)
+    setTimeout(() => {
+      if (password === 'demo123') {
+        setIsLoading(false)
+        onLoginSuccess()
+      } else {
+        setIsLoading(false)
+        setError('Senha incorreta. Tente novamente.')
+      }
+    }, 1200)
+  }
+
+  const handleKeyPress = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && !isLoading) {
+      handleLogin()
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center p-4 overflow-hidden">
+      {/* Efeitos de fundo */}
+      <div className="absolute inset-0 overflow-hidden pointer-events-none">
+        <div className="absolute -top-1/2 -right-1/2 w-full h-full bg-gradient-to-br from-cyan-500/10 via-transparent to-transparent rounded-full blur-3xl"></div>
+        <div className="absolute -bottom-1/2 -left-1/2 w-full h-full bg-gradient-to-tr from-blue-500/10 via-transparent to-transparent rounded-full blur-3xl"></div>
+      </div>
+
+      <div className="w-full max-w-md relative z-10">
+        {/* Branding Section */}
+        <div className="text-center mb-12">
+          <div className="flex justify-center mb-6">
+            <div className="w-20 h-20 bg-gradient-to-br from-cyan-500 via-blue-500 to-blue-600 rounded-2xl flex items-center justify-center shadow-2xl relative">
+              <Lock className="w-10 h-10 text-white" />
+              <div className="absolute inset-0 rounded-2xl bg-white/20 opacity-0 hover:opacity-100 transition-opacity"></div>
+            </div>
+          </div>
+          
+          <h1 className="text-white font-bold text-4xl mb-2">Richnalysis</h1>
+          <p className="text-slate-400 text-base font-semibold">Quant Terminal</p>
+          <p className="text-slate-500 text-xs uppercase tracking-widest">Enterprise Grade Trading Platform</p>
+          
+          <div className="flex items-center justify-center gap-2 mt-4">
+            <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+            <span className="text-green-400 text-xs font-semibold">Sistema Online</span>
+          </div>
+        </div>
+
+        {/* Login Card */}
+        <div className="bg-gradient-to-b from-slate-900/80 to-slate-950/80 border border-cyan-900/30 backdrop-blur-xl rounded-2xl p-8 shadow-2xl">
+          
+          {/* Erro de Autenticação */}
+          {error && (
+            <div className="mb-6 p-4 border border-red-500/30 bg-red-500/10 rounded-lg backdrop-blur-sm">
+              <div className="flex gap-3">
+                <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-red-200 text-sm font-semibold">Autenticação Falhou</p>
+                  <p className="text-red-300/80 text-xs mt-1">{error}</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Form */}
+          <div className="space-y-5">
+            
+            {/* Identificador */}
+            <div>
+              <label className="text-slate-300 text-xs uppercase tracking-wider font-semibold block mb-3">
+                Identificador
+              </label>
+              <div className="relative">
+                <Input
+                  type="text"
+                  value="Cofre Principal"
+                  readOnly
+                  className="bg-slate-800/50 border border-slate-700/50 text-slate-300 h-11 pl-4 pr-12 rounded-lg"
+                />
+                <div className="absolute right-4 top-1/2 -translate-y-1/2">
+                  <Lock className="w-5 h-5 text-slate-500" />
+                </div>
+              </div>
+              <p className="text-slate-500 text-xs mt-2">Cofre criptografado no seu dispositivo</p>
+            </div>
+
+            {/* Divisor */}
+            <div className="relative py-2">
+              <div className="absolute inset-x-0 top-1/2 h-px bg-gradient-to-r from-transparent via-slate-700/50 to-transparent"></div>
+            </div>
+
+            {/* Campo de Senha */}
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <label className="text-slate-300 text-xs uppercase tracking-wider font-semibold">
+                  Senha Mestra
+                </label>
+                <button className="text-cyan-400 hover:text-cyan-300 text-xs font-semibold transition">
+                  Usar Código de Recuperação?
+                </button>
+              </div>
+              <div className="relative">
+                <Input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (error) setError('')
+                  }}
+                  onKeyPress={handleKeyPress}
+                  placeholder="••••••••••"
+                  className="bg-slate-800/50 border border-slate-700/50 text-white h-11 pr-11 pl-4 rounded-lg focus:border-cyan-500/50 focus:bg-slate-800/80 transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition"
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </div>
+
+            {/* Botão de Destravar */}
+            <Button
+              onClick={handleLogin}
+              disabled={isLoading || !password}
+              className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:from-slate-700 disabled:to-slate-700 text-white font-bold text-base h-12 rounded-lg transition-all shadow-lg hover:shadow-cyan-500/30 disabled:shadow-none mt-2"
+            >
+              {isLoading ? (
+                <div className="flex items-center justify-center gap-2">
+                  <Loader size={18} className="animate-spin" />
+                  <span>Destravaando Cofre...</span>
+                </div>
+              ) : (
+                'Destravar Cofre'
+              )}
+            </Button>
+
+            {/* Demo Info */}
+            <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-4 mt-6">
+              <p className="text-slate-400 text-xs font-semibold mb-2">🔐 Modo Demo:</p>
+              <div className="space-y-1 text-slate-500 text-xs">
+                <p><span className="font-semibold text-slate-300">Senha:</span> demo123</p>
+                <p className="text-slate-600">Use esta senha para explorar a plataforma.</p>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="pt-4 border-t border-slate-800/50">
+              <p className="text-slate-500 text-xs leading-relaxed">
+                <span className="font-semibold text-slate-400">Enterprise Grade Platform</span><br/>
+                Richnalysis • Trading Quantitativo • Seguro • Privado
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Badge */}
+        <div className="text-center mt-8">
+          <p className="text-slate-600 text-xs">
+            © 2026 Richnalysis. Todos os direitos reservados.
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}

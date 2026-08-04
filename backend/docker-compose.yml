@@ -1,0 +1,77 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: auraquant_postgres
+    environment:
+      POSTGRES_USER: auraquant
+      POSTGRES_PASSWORD: auraquant
+      POSTGRES_DB: auraquant
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init_db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auraquant"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - auraquant_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: auraquant_redis
+    command: redis-server --appendonly yes --appendfsync everysec
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - auraquant_network
+
+  # FastAPI Backend
+  backend:
+    build: .
+    container_name: auraquant_backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      APP_ENV: development
+      APP_DEBUG: "true"
+      HOST: 0.0.0.0
+      PORT: 8000
+      DATABASE_URL: postgresql://auraquant:auraquant@postgres:5432/auraquant
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: DEBUG
+      LOG_FORMAT: json
+      SECRET_KEY: dev-secret-key-change-in-production
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app:/app/app
+      - ./tests:/app/tests
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - auraquant_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  auraquant_network:
+    driver: bridge
