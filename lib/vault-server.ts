@@ -102,6 +102,58 @@ export async function isVaultConfigured(): Promise<boolean> {
   return (await readVault()) !== null
 }
 
+/**
+ * APAGA O COFRE E TODO O ESTADO LOCAL — operação irreversível.
+ *
+ * Existe para o caso "esqueci a senha e também perdi o código de recuperação".
+ * Sem isso o terminal fica permanentemente inacessível: `/setup` recusa criar um
+ * segundo cofre (409) e `/recuperar` exige o código que o usuário não tem mais.
+ *
+ * O que é removido:
+ *   - `vault.json`  → hash da senha mestra, hash do código de recuperação,
+ *                     segredo de sessão e as credenciais da Polymarket cifradas;
+ *   - `trading.json`→ posições, trades, alertas e preferências;
+ *   - `*.tmp`       → sobras de escrita atômica interrompida.
+ *
+ * Os arquivos são apagados um a um, com lista explícita, em vez de um
+ * `rm -rf` no diretório: `VAULT_DIR` é configurável por variável de ambiente e
+ * um valor errado (ou vazio) transformaria a remoção recursiva em estrago fora
+ * do escopo. Diretórios que não sejam do cofre ficam intactos.
+ */
+export async function destroyVault(): Promise<{ removed: string[] }> {
+  const removed: string[] = []
+
+  const targets = new Set<string>([VAULT_FILE, path.join(VAULT_DIR, 'trading.json')])
+
+  // Sobras de escrita atômica: vault.json.<hex>.tmp / trading.json.<hex>.tmp
+  try {
+    for (const entry of await fs.readdir(VAULT_DIR)) {
+      if (entry.endsWith('.tmp')) targets.add(path.join(VAULT_DIR, entry))
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    // Diretório inexistente é sucesso: não há nada para apagar.
+    if (code !== 'ENOENT') {
+      console.log('[v0] Falha ao listar o diretório do cofre:', (error as Error).message)
+    }
+  }
+
+  for (const file of targets) {
+    try {
+      await fs.unlink(file)
+      removed.push(path.basename(file))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT') continue
+      // Um arquivo travado (antivírus no Windows, por exemplo) não pode passar
+      // em silêncio: o cofre continuaria existindo e o usuário seguiria preso.
+      throw error
+    }
+  }
+
+  return { removed }
+}
+
 // ============================================================================
 // HASH DE SEGREDOS (senha mestra / código de recuperação)
 // ============================================================================

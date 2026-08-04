@@ -35,6 +35,11 @@ interface AuthContextType {
   /** Cria o cofre e devolve o código de recuperação (exibido uma única vez). */
   register: (email: string, password: string, name?: string) => Promise<string>
   logout: () => Promise<void>
+  /**
+   * Apaga o cofre e todo o estado local. Irreversível.
+   * `confirm` precisa ser a frase exigida pelo servidor ("APAGAR COFRE").
+   */
+  resetVault: (confirm: string) => Promise<void>
   refreshSession: () => Promise<void>
   /** Alias legado de refreshSession. */
   refreshTokens: () => Promise<void>
@@ -211,6 +216,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  /**
+   * Destrói o cofre no disco. Usado pela saída de emergência do login, para
+   * quem perdeu a senha mestra E o código de recuperação.
+   *
+   * O estado local é zerado aqui mesmo (inclusive `vaultConfigured`), para que a
+   * tela que chamou possa mandar o usuário direto ao `/setup` sem esperar um
+   * novo `refreshSession`.
+   */
+  const resetVault = useCallback(async (confirm: string) => {
+    setIsLoading(true)
+    setError(null)
+
+    try {
+      const result = await callVault<{ removed: string[] }>('/api/vault/reset', {
+        method: 'POST',
+        body: JSON.stringify({ confirm }),
+      })
+
+      if (!result.ok) {
+        const message = result.message || 'Não foi possível apagar o cofre.'
+        setError(message)
+        throw new Error(message)
+      }
+
+      setUser(null)
+      setConfig(null)
+      setVaultConfigured(false)
+    } finally {
+      setIsLoading(false)
+    }
+  }, [])
+
   const updateUser = useCallback((userData: Partial<User>) => {
     setUser((prev) => (prev ? { ...prev, ...userData } : null))
   }, [])
@@ -225,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     register,
     logout,
+    resetVault,
     refreshSession,
     refreshTokens: refreshSession,
     updateUser,

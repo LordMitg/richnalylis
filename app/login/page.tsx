@@ -1,19 +1,28 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Eye, EyeOff, Lock, AlertCircle, Loader } from 'lucide-react'
+import { Eye, EyeOff, Lock, AlertCircle, Loader, Trash2, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/lib/auth-context'
 
+/** Frase exigida pela rota /api/vault/reset. Precisa bater exatamente. */
+const RESET_CONFIRMATION = 'APAGAR COFRE'
+
 export default function LoginPage() {
   const router = useRouter()
-  const { login, vaultConfigured } = useAuth()
+  const { login, resetVault, vaultConfigured } = useAuth()
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+
+  // Saída de emergência: apagar o cofre e recomeçar do zero.
+  const [showReset, setShowReset] = useState(false)
+  const [resetConfirm, setResetConfirm] = useState('')
+  const [resetError, setResetError] = useState('')
+  const [isResetting, setIsResetting] = useState(false)
 
   // Sem cofre criado não há o que destravar: manda para o setup.
   useEffect(() => {
@@ -73,6 +82,33 @@ export default function LoginPage() {
        * acontece, convidando a um segundo envio.
        */
       setIsLoading(false)
+    }
+  }
+
+  /**
+   * Apaga o cofre e todo o estado local, e leva de volta ao setup.
+   *
+   * Usa `location.replace` pelo mesmo motivo do login: o cookie de sessão acabou
+   * de ser invalidado no servidor, e só um documento novo faz o guarda de rotas
+   * reavaliar sem cache. `replace` também tira o login do histórico, para o
+   * botão "voltar" não cair numa tela que agora aponta para um cofre inexistente.
+   */
+  const handleReset = async () => {
+    setResetError('')
+
+    if (resetConfirm.trim().toUpperCase() !== RESET_CONFIRMATION) {
+      setResetError(`Digite exatamente "${RESET_CONFIRMATION}" para confirmar.`)
+      return
+    }
+
+    setIsResetting(true)
+
+    try {
+      await resetVault(RESET_CONFIRMATION)
+      window.location.replace('/setup')
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Não foi possível apagar o cofre.')
+      setIsResetting(false)
     }
   }
 
@@ -198,7 +234,7 @@ export default function LoginPage() {
             {/* Botão de Destravar */}
             <Button
               onClick={handleLogin}
-              disabled={isLoading || !password}
+              disabled={isLoading || isResetting || !password}
               className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:from-slate-700 disabled:to-slate-700 text-white font-bold text-base h-12 rounded-lg transition-all shadow-lg hover:shadow-cyan-500/30 disabled:shadow-none mt-2"
             >
               {isLoading ? (
@@ -210,6 +246,107 @@ export default function LoginPage() {
                 'Destravar Cofre'
               )}
             </Button>
+
+            {/* Saída de emergência: apagar o cofre e começar do zero */}
+            <div className="pt-4 border-t border-slate-800/50">
+              {!showReset ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowReset(true)
+                    setResetError('')
+                    setResetConfirm('')
+                  }}
+                  disabled={isLoading}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-red-900/40 bg-red-950/20 py-2.5 text-xs font-semibold text-red-300 transition hover:border-red-800/60 hover:bg-red-950/40 hover:text-red-200 disabled:opacity-50"
+                >
+                  <Trash2 size={14} />
+                  Apagar cofre e começar do zero
+                </button>
+              ) : (
+                <div className="rounded-lg border border-red-900/40 bg-red-950/20 p-4">
+                  <div className="flex gap-3">
+                    <ShieldAlert className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-400" />
+                    <div className="flex-1">
+                      <p className="text-sm font-semibold text-red-200">Isso não tem volta</p>
+                      <p className="mt-1 text-xs leading-relaxed text-red-300/80">
+                        Serão apagados a senha mestra, o código de recuperação, as credenciais da
+                        Polymarket e todo o histórico local (posições, trades, alertas e
+                        preferências). Só faça isso se perdeu o acesso de vez.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4">
+                    <label
+                      htmlFor="reset-confirm"
+                      className="mb-2 block text-xs font-semibold uppercase tracking-wider text-red-300/90"
+                    >
+                      Digite {RESET_CONFIRMATION} para confirmar
+                    </label>
+                    <Input
+                      id="reset-confirm"
+                      type="text"
+                      autoComplete="off"
+                      value={resetConfirm}
+                      onChange={(e) => {
+                        setResetConfirm(e.target.value)
+                        if (resetError) setResetError('')
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === 'Enter' &&
+                          !e.nativeEvent.isComposing &&
+                          (e.nativeEvent as unknown as KeyboardEvent).keyCode !== 229 &&
+                          !isResetting
+                        ) {
+                          handleReset()
+                        }
+                      }}
+                      placeholder={RESET_CONFIRMATION}
+                      className="h-11 rounded-lg border border-red-900/50 bg-slate-900/70 pl-4 text-white transition-all focus:border-red-500/60"
+                    />
+                  </div>
+
+                  {resetError && (
+                    <p className="mt-3 flex items-start gap-2 text-xs text-red-300">
+                      <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                      <span>{resetError}</span>
+                    </p>
+                  )}
+
+                  <div className="mt-4 flex gap-3">
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setShowReset(false)
+                        setResetConfirm('')
+                        setResetError('')
+                      }}
+                      disabled={isResetting}
+                      className="h-10 flex-1 rounded-lg border border-slate-700/60 bg-slate-800/60 text-sm font-semibold text-slate-300 hover:bg-slate-800"
+                    >
+                      Cancelar
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={handleReset}
+                      disabled={isResetting || resetConfirm.trim().toUpperCase() !== RESET_CONFIRMATION}
+                      className="h-10 flex-1 rounded-lg bg-red-600 text-sm font-bold text-white transition-all hover:bg-red-500 disabled:bg-slate-700 disabled:text-slate-400"
+                    >
+                      {isResetting ? (
+                        <span className="flex items-center justify-center gap-2">
+                          <Loader size={16} className="animate-spin" />
+                          Apagando...
+                        </span>
+                      ) : (
+                        'Apagar cofre'
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Footer */}
             <div className="pt-4 border-t border-slate-800/50">
