@@ -1,6 +1,10 @@
 import { ok, withSession } from '@/lib/server/api-route'
 import { scanForEdge } from '@/lib/server/edge-engine'
-import { evaluateLiveGate, getPortfolioSnapshot } from '@/lib/server/execution'
+import {
+  evaluateLiveGate,
+  getPortfolioSnapshot,
+  resolveEngineSettings,
+} from '@/lib/server/execution'
 import { readState } from '@/lib/server/store'
 import type { EdgeSignal, LadderRow, MarketLadder } from '@/lib/types'
 
@@ -59,12 +63,27 @@ export const GET = withSession(async (request) => {
   const state = await readState()
 
   const snapshot = await getPortfolioSnapshot(state)
-  const bankroll = snapshot.portfolio.equity
+
+  /**
+   * Banca e teto de aposta saem da política de capital do operador.
+   *
+   * A tela precisa dimensionar exatamente como a execução vai dimensionar. Quando
+   * a varredura usava a banca crua e o teto embutido no motor, o custo estimado
+   * mostrado aqui podia ser maior do que a execução aceitaria — o sinal aparecia
+   * viável e falhava por tamanho na hora de executar.
+   */
+  const settings = await resolveEngineSettings({
+    state,
+    simulationEquity: snapshot.portfolio.equity,
+  })
+
+  const bankroll = settings.bankroll
 
   const scan = await scanForEdge({
     bankroll,
     stationId,
     includeSkipped: !onlyOpportunities,
+    config: settings.config,
   })
 
   /**

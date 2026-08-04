@@ -21,6 +21,7 @@ import path from 'node:path'
 import type {
   Alert,
   AlertEvent,
+  CapitalPolicy,
   MarketOutcome,
   MarketTradeStats,
   Portfolio,
@@ -31,6 +32,7 @@ import type {
   UserSettings,
 } from '@/lib/types'
 
+import { DEFAULT_CAPITAL_POLICY, normalizeCapitalPolicy } from './capital'
 import { getPriceMap, getQuote } from './market'
 
 const DATA_DIR = process.env.VAULT_DIR || path.join(process.cwd(), '.data')
@@ -85,6 +87,16 @@ export interface TradingState {
   marketPositions: TemperaturePosition[]
   /** Decisão tomada em cada sinal do motor de edge. */
   edgeDecisions: Record<string, 'APPROVED' | 'REJECTED' | 'EXECUTED'>
+
+  /**
+   * Política de capital: banca da simulação, capital real e exposição permitida.
+   *
+   * Fica no estado do servidor, e não no cliente, pelo mesmo motivo que
+   * `tradingMode`: é daqui que a execução tira seus limites. Guardar isso em
+   * `localStorage` — como a tela de parâmetros fazia — significa que o motor
+   * nunca lê a configuração e o operador ajusta controles que não fazem nada.
+   */
+  capital: CapitalPolicy
 }
 
 // ============================================================================
@@ -150,7 +162,9 @@ function initialState(): TradingState {
   return {
     version: 1,
     updatedAt: now,
-    cashBalance: 10_000,
+    // O caixa inicial é o mesmo da política de capital: um único número manda,
+    // então zerar a simulação e abrir o app pela primeira vez dão o mesmo estado.
+    cashBalance: DEFAULT_CAPITAL_POLICY.simulationStartingBalance,
     tradingMode: 'MANUAL',
     executionMode: 'PAPER',
     positions: [],
@@ -163,6 +177,7 @@ function initialState(): TradingState {
     signalDecisions: {},
     marketPositions: [],
     edgeDecisions: {},
+    capital: { ...DEFAULT_CAPITAL_POLICY },
   }
 }
 
@@ -202,6 +217,9 @@ async function readRaw(): Promise<TradingState> {
       // instalação existente não perde as posições de cripto que já tinha.
       marketPositions: parsed.marketPositions ?? [],
       edgeDecisions: parsed.edgeDecisions ?? {},
+      // Instalações anteriores à política de capital não têm este bloco. A
+      // normalização também conserta valor fora de faixa gravado à mão no JSON.
+      capital: normalizeCapitalPolicy(parsed.capital),
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code
@@ -1075,4 +1093,77 @@ export function settleMarketPosition(
   state.cashBalance = round(state.cashBalance + proceeds)
 
   return { ok: true, pnl: realized, position }
+}
+
+// ============================================================================
+// RESET DA SIMULAÇÃO
+// ============================================================================
+
+export interface SimulationResetSummary {
+  startingBalance: number
+  clearedMarketPositions: number
+  clearedPositions: number
+  clearedTrades: number
+  clearedDecisions: number
+  resetAt: string
+}
+
+/**
+ * Zera a simulação: posições, histórico e decisões, e devolve a banca ao início.
+ *
+ * ── O que é apagado, e por que exatamente isso ──────────────────────────────
+ *
+ * Posições e trades vão embora junto com as decisões de sinal (`edgeDecisions`,
+ * `signalDecisions`). Apagar as posições sem apagar as decisões deixaria o estado
+ * inconsistente de um jeito difícil de perceber: sinais marcados como `EXECUTED`
+ * sem posição correspondente sumiriam da fila de aprovação para sempre, e o
+ * operador veria um bot que "não encontra mais nada" logo depois de zerar.
+ *
+ * ── O que sobrevive ────────────────────────────────────────────────────────
+ *
+ * Configuração (`settings`), cidades acompanhadas, Telegram, alertas e a própria
+ * política de capital. Nada disso é resultado de operação — é preferência do
+ * operador, e zerar preferência junto com histórico transformaria um reset de
+ * simulação em reinstalação.
+ *
+ * ── Por que não mexe em `executionMode` ────────────────────────────────────
+ *
+ * Reset é operação de simulação. Mudar o modo de execução por tabela seria
+ * decidir pelo operador algo que ele configurou em outro lugar.
+ */
+export function resetSimulation(
+  state: TradingState,
+  now = Date.now(),
+): SimulationResetSummary {
+  const timestamp = new Date(now).toISOString()
+
+  const summary: SimulationResetSummary = {
+    startingBalance: round(state.capital.simulationStartingBalance),
+    clearedMarketPositions: state.marketPositions.length,
+    clearedPositions: state.positions.length,
+    clearedTrades: state.trades.length,
+    clearedDecisions:
+      Object.keys(state.edgeDecisions).length + Object.keys(state.signalDecisions).length,
+    resetAt: timestamp,
+  }
+
+  state.cashBalance = summary.startingBalance
+  state.marketPositions = []
+  state.positions = []
+  state.trades = []
+  state.edgeDecisions = {}
+  state.signalDecisions = {}
+
+  state.capital = {
+    ...state.capital,
+    simulationResetAt: timestamp,
+    updatedAt: timestamp,
+  }
+
+  console.log(
+    `[v0] Simulação zerada: banca voltou a $${summary.startingBalance.toFixed(2)}, ` +
+      `${summary.clearedMarketPositions} posição(ões) binária(s) e ${summary.clearedTrades} trade(s) removidos`,
+  )
+
+  return summary
 }

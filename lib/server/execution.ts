@@ -39,8 +39,15 @@
 
 import 'server-only'
 
+import {
+  deriveExecutionLimits,
+  deriveMaxStakeFraction,
+  resolveActiveBankroll,
+  resolveLiveCapital,
+} from '@/lib/server/capital'
 import { localDateAt } from '@/lib/server/cities'
 import { scanForEdge, type EdgeEngineConfig, type ScanResult } from '@/lib/server/edge-engine'
+import { getPolymarketBalance, isEvmAddress } from '@/lib/server/polymarket-account'
 import {
   discoverTemperatureMarkets,
   getMarketResolution,
@@ -67,6 +74,7 @@ import type {
   EdgeSignal,
   LiveExecutionGate,
   MarketTradeStats,
+  PolymarketAccountBalance,
   TemperaturePortfolio,
   TemperaturePosition,
 } from '@/lib/types'
@@ -109,13 +117,99 @@ export interface ExecutionLimits {
   maxDailyLossFraction: number
 }
 
+/**
+ * Limites de fallback.
+ *
+ * Correspondem à política padrão (30% de exposição) e existem apenas para o caso
+ * de alguém chamar as funções de execução sem estado — em operação normal os
+ * limites vêm de `resolveEngineSettings`, derivados da política de capital que o
+ * operador configurou. Antes estas constantes ERAM a política, e é justamente por
+ * isso que a tela de parâmetros não fazia efeito nenhum.
+ */
 export const DEFAULT_EXECUTION_LIMITS: ExecutionLimits = {
   maxConcurrentPositions: 10,
   maxTotalExposureFraction: 0.3,
   maxEventExposureFraction: 0.1,
   maxPositionsPerEvent: 2,
-  minCashReserveFraction: 0.25,
-  maxDailyLossFraction: 0.08,
+  minCashReserveFraction: 0.7,
+  maxDailyLossFraction: 0.075,
+}
+
+// ============================================================================
+// CONFIGURAÇÃO EFETIVA DO MOTOR
+// ============================================================================
+
+export interface EngineSettings {
+  /** Banca que dimensiona as operações no modo vigente. */
+  bankroll: number
+  /** Patrimônio da simulação (caixa + marcação das posições binárias). */
+  simulationEquity: number
+  /** Capital real efetivo, quando conhecido. */
+  liveCapital: number | null
+  /** Leitura da carteira, quando houve endereço e ela respondeu. */
+  liveBalance: PolymarketAccountBalance | null
+  limits: ExecutionLimits
+  /** Sobreposição aplicada ao motor de edge — hoje apenas o teto de aposta. */
+  config: Partial<EdgeEngineConfig>
+}
+
+/**
+ * Resolve banca, limites e teto de aposta a partir do estado.
+ *
+ * É o ponto único onde a política de capital entra no caminho da execução. Tudo
+ * que consome sinais (varredura, aprovação manual, ciclo automático) passa por
+ * aqui, e é isso que garante que o tamanho exibido na tela seja o mesmo que a
+ * execução vai tentar — divergência entre os dois é o defeito clássico de bot com
+ * limites espalhados por vários arquivos.
+ *
+ * A carteira só é consultada em modo LIVE (ou sob pedido explícito). Em PAPER o
+ * saldo real não participa do dimensionamento, e ler a blockchain a cada varredura
+ * seria latência sem efeito nenhum na decisão.
+ */
+export async function resolveEngineSettings(options: {
+  state: TradingState
+  /** Patrimônio já calculado, para não montar a carteira duas vezes. */
+  simulationEquity?: number
+  /** Força a leitura da carteira mesmo em PAPER (usado pela tela de capital). */
+  includeLiveBalance?: boolean
+}): Promise<EngineSettings> {
+  const { state } = options
+
+  const simulationEquity =
+    options.simulationEquity ?? (await getPortfolioSnapshot(state)).portfolio.equity
+
+  const wantsLive = options.includeLiveBalance || state.executionMode === 'LIVE'
+
+  let liveBalance: PolymarketAccountBalance | null = null
+
+  if (wantsLive) {
+    const vault = await readVault()
+    const address = vault?.config.walletAddress
+
+    if (isEvmAddress(address)) {
+      liveBalance = await getPolymarketBalance(address as string)
+    }
+  }
+
+  const liveCapital = resolveLiveCapital({
+    policy: state.capital,
+    onchainTotal: liveBalance?.total ?? null,
+  })
+
+  const bankroll = resolveActiveBankroll({
+    executionMode: state.executionMode,
+    simulationEquity,
+    liveCapital,
+  })
+
+  return {
+    bankroll,
+    simulationEquity,
+    liveCapital,
+    liveBalance,
+    limits: deriveExecutionLimits(state.capital),
+    config: { maxStakeFraction: deriveMaxStakeFraction(state.capital) },
+  }
 }
 
 // ============================================================================
@@ -263,11 +357,21 @@ export async function getPortfolioSnapshot(
  * Não é o caixa isolado. Kelly dimensiona sobre o patrimônio total, e usar só o
  * caixa encolheria a aposta artificialmente à medida que a carteira se enche —
  * fazendo o bot operar cada vez menor justamente quando está indo bem.
+ *
+ * Em modo LIVE o número passa a ser o capital real (ver `resolveActiveBankroll`):
+ * dimensionar operação real com o caixa fictício da simulação produziria tamanhos
+ * sem relação com o dinheiro que existe.
  */
 export async function getBankroll(state?: TradingState): Promise<number> {
-  const snapshot = await getPortfolioSnapshot(state)
+  const current = state ?? (await readState())
+  const snapshot = await getPortfolioSnapshot(current)
 
-  return snapshot.portfolio.equity
+  const settings = await resolveEngineSettings({
+    state: current,
+    simulationEquity: snapshot.portfolio.equity,
+  })
+
+  return settings.bankroll
 }
 
 // ============================================================================
@@ -477,13 +581,27 @@ export async function executeEdgeSignal(options: {
   }
 
   const snapshot = await getPortfolioSnapshot(state)
-  const bankroll = snapshot.portfolio.equity
+
+  /**
+   * Banca, limites e teto de aposta saem da política de capital.
+   *
+   * O que vem em `options` continua tendo prioridade — é assim que a rota de
+   * aprovação manual consegue executar em tamanho reduzido — mas o padrão deixou
+   * de ser constante de código e passou a ser a configuração do operador.
+   */
+  const settings = await resolveEngineSettings({
+    state,
+    simulationEquity: snapshot.portfolio.equity,
+  })
+
+  const limits = options.limits ?? settings.limits
+  const bankroll = settings.bankroll
 
   // ── 2. Revalidação com preço fresco ────────────────────────────────────
   const scan = await scanForEdge({
     bankroll,
     includeSkipped: true,
-    config: options.config,
+    config: { ...settings.config, ...options.config },
   })
 
   const signal = scan.signals.find((entry) => entry.id === options.signalId)
@@ -535,7 +653,7 @@ export async function executeEdgeSignal(options: {
     intendedShares: intended,
     price: signal.executionPrice,
     minOrderSize: bucket.minOrderSize,
-    limits: options.limits,
+    limits,
   })
 
   if (guard.allowedShares <= 0) {
@@ -931,9 +1049,12 @@ export async function runAutoExecution(options?: {
     }
   }
 
-  const bankroll = await getBankroll(state)
+  const settings = await resolveEngineSettings({ state })
 
-  const scan: ScanResult = await scanForEdge({ bankroll, config: options?.config })
+  const scan: ScanResult = await scanForEdge({
+    bankroll: settings.bankroll,
+    config: { ...settings.config, ...options?.config },
+  })
 
   const maxPerCycle = options?.maxPerCycle ?? 3
 

@@ -444,7 +444,7 @@ export type MarketOutcome = 'WON' | 'LOST';
 export interface TemperaturePosition {
   id: string;
 
-  // ── Identidade do contrato ────────────────────────────────────────────────
+  // ─�� Identidade do contrato ────────────────────────────────────────────────
   eventSlug: string;
   eventTitle: string;
   marketSlug: string;
@@ -734,6 +734,119 @@ export interface LiveExecutionGate {
   effectiveMode: 'PAPER' | 'LIVE';
   allowed: boolean;
   blockers: string[];
+}
+
+// ============================================================================
+// CAPITAL E EXPOSIÇÃO
+// ============================================================================
+
+/**
+ * Política de capital escolhida pelo operador.
+ *
+ * Este bloco existe porque a tela de parâmetros pedia banca e percentual de uso
+ * mas gravava tudo em `localStorage`, onde o motor nunca leu — a configuração era
+ * decorativa. Aqui os valores ficam no estado do servidor, que é o mesmo lugar de
+ * onde a execução tira seus limites.
+ */
+export interface CapitalPolicy {
+  /** Caixa com que a simulação (re)começa. */
+  simulationStartingBalance: number;
+  /**
+   * Percentual da banca que pode ficar exposto ao mesmo tempo (10 a 100).
+   *
+   * É o botão mais importante da configuração. Banca pequena PRECISA de
+   * percentual alto: o mínimo de 5 contratos da Polymarket transforma um teto de
+   * exposição pequeno em recusa por tamanho mínimo, e o bot fica parado.
+   */
+  exposurePercentage: number;
+  /**
+   * Como o capital real é determinado.
+   *
+   * `ONCHAIN` lê o saldo da carteira registrada no cofre (leitura pública, sem
+   * chave privada). `MANUAL` usa o valor declarado abaixo.
+   */
+  liveCapitalMode: 'ONCHAIN' | 'MANUAL';
+  /** Capital real declarado à mão, quando `liveCapitalMode` é `MANUAL`. */
+  liveDeclaredBalance: number | null;
+  /** Quando a simulação foi zerada pela última vez. */
+  simulationResetAt: string | null;
+  updatedAt: string;
+}
+
+/** Saldo real lido da carteira da Polymarket. Somente leitura pública. */
+export interface PolymarketAccountBalance {
+  address: string;
+  /** USDC livre na carteira (soma de USDC nativo e USDC.e). */
+  cash: number;
+  /** Valor de mercado das posições abertas na Polymarket, segundo a data-api. */
+  positionsValue: number;
+  /** `cash + positionsValue`. É o número que o operador chama de "meu dinheiro". */
+  total: number;
+  checkedAt: string;
+  /** Fontes que responderam, para a interface não afirmar mais do que sabe. */
+  sources: { cash: boolean; positions: boolean };
+  /** Motivos de leitura parcial ou ausente. */
+  warnings: string[];
+}
+
+/**
+ * Limites de carteira efetivos, derivados da política de capital.
+ *
+ * Espelha `ExecutionLimits` do servidor. Duplicar a forma aqui é o preço de a
+ * interface poder exibir os limites sem importar um módulo `server-only`.
+ */
+export interface EffectiveExecutionLimits {
+  maxConcurrentPositions: number;
+  maxTotalExposureFraction: number;
+  maxEventExposureFraction: number;
+  maxPositionsPerEvent: number;
+  minCashReserveFraction: number;
+  maxDailyLossFraction: number;
+}
+
+/**
+ * Recomendação de exposição para uma banca.
+ *
+ * `coverage` é a métrica que explica por que a recomendação existe: com banca
+ * pequena e exposição baixa, o orçamento por evento não paga nem o lote mínimo do
+ * mercado, e a maioria dos sinais é recusada por tamanho — não por falta de edge.
+ */
+export interface ExposureRecommendation {
+  /** Percentual recomendado (10 a 100). */
+  recommendedPercentage: number;
+  /** Fração dos preços operáveis que o orçamento por evento alcança, hoje. */
+  currentCoverage: number;
+  /** A mesma fração, se o percentual recomendado fosse adotado. */
+  recommendedCoverage: number;
+  /** Maior preço de contrato que o orçamento por evento paga no lote mínimo. */
+  maxAffordablePrice: number;
+  /** Orçamento por evento na configuração atual, em dólar. */
+  eventBudget: number;
+  /** Explicação em linguagem direta, para a interface não precisar inventar. */
+  rationale: string;
+  /** Alerta quando a exposição escolhida é agressiva para o tamanho da banca. */
+  warning: string | null;
+}
+
+/** Resposta completa de `/api/v1/capital`. */
+export interface CapitalOverview {
+  policy: CapitalPolicy;
+  executionMode: 'PAPER' | 'LIVE';
+  tradingMode: 'MANUAL' | 'AUTOMATIC';
+  /** Banca da simulação: caixa + marcação das posições binárias abertas. */
+  simulationEquity: number;
+  simulationCash: number;
+  /** Saldo real, quando houve carteira para consultar. */
+  liveBalance: PolymarketAccountBalance | null;
+  /** Capital real efetivo considerado pelo dimensionamento. */
+  liveCapital: number | null;
+  /** Banca que o motor está usando agora, no modo vigente. */
+  activeBankroll: number;
+  limits: EffectiveExecutionLimits;
+  /** Teto de aposta por operação, como fração da banca. */
+  maxStakeFraction: number;
+  recommendation: ExposureRecommendation;
+  gate: LiveExecutionGate;
 }
 
 // ============================================================================
