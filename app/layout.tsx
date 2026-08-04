@@ -27,12 +27,12 @@ export const metadata: Metadata = {
   },
 }
 
+// O terminal tem uma única aparência: as telas usam superfícies escuras fixas.
+// Declarar `dark` aqui evita que os tokens semânticos (bg-card, border) sigam a
+// preferência do sistema e apareçam claros sobre um layout escuro.
 export const viewport: Viewport = {
-  colorScheme: 'light dark',
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: 'white' },
-    { media: '(prefers-color-scheme: dark)', color: 'black' },
-  ],
+  colorScheme: 'dark',
+  themeColor: '#020617',
   userScalable: false,
 }
 
@@ -42,7 +42,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="pt-BR">
+    <html lang="pt-BR" className="dark bg-background">
       <body className="antialiased">
         <AuthProvider>
           <WebSocketProvider>

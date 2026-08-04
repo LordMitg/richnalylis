@@ -147,7 +147,7 @@ function Metric({
   tone?: 'default' | 'negative' | 'positive'
 }) {
   const toneClass =
-    tone === 'negative' ? 'text-red-600' : tone === 'positive' ? 'text-green-600' : ''
+    tone === 'negative' ? 'text-red-400' : tone === 'positive' ? 'text-emerald-400' : ''
 
   return (
     <div>
@@ -257,7 +257,7 @@ function OverviewTab({ data }: { data: RiskPayload }) {
                     <td className="py-2 pr-4">
                       <span
                         className={`inline-flex items-center gap-1 ${
-                          exposure.type === 'SHORT' ? 'text-red-600' : 'text-green-600'
+                          exposure.type === 'SHORT' ? 'text-red-400' : 'text-emerald-400'
                         }`}
                       >
                         {exposure.type === 'SHORT' ? (
@@ -329,9 +329,9 @@ function OverviewTab({ data }: { data: RiskPayload }) {
                             i === j
                               ? 'bg-muted'
                               : value > 0.7
-                                ? 'bg-red-50 text-red-700'
+                                ? 'bg-red-500/15 text-red-400'
                                 : value < -0.3
-                                  ? 'bg-blue-50 text-blue-700'
+                                  ? 'bg-blue-500/15 text-blue-300'
                                   : ''
                           }`}
                         >

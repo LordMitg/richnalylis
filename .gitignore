@@ -13,3 +13,6 @@ __v0_jsx-dev-runtime.ts
 node_modules
 .next/
 .DS_Store
+
+# Cofre local (hash da senha mestra, código de recuperação e estado persistido)
+.data/

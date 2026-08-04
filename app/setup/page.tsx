@@ -5,9 +5,11 @@ import { Check, Copy, Eye, EyeOff, Loader, Lock, CheckCircle2, AlertCircle } fro
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useRouter } from 'next/navigation'
+import { useAuth } from '@/lib/auth-context'
 
 export default function SetupPage() {
   const router = useRouter()
+  const { refreshSession } = useAuth()
   const [currentStep, setCurrentStep] = useState<'initial' | 'complete'>('initial')
   const [masterPassword, setMasterPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -104,8 +106,15 @@ export default function SetupPage() {
     }
   }
 
-  const handleGoToLogin = () => {
-    router.push('/login')
+  /**
+   * O AuthProvider leu /api/vault/status quando o cofre ainda não existia, então
+   * `vaultConfigured` está false em memória. Sem revalidar, a página de login
+   * enxerga esse valor velho e devolve o usuário para cá. Por isso a sessão é
+   * relida antes de navegar.
+   */
+  const handleGoToLogin = async () => {
+    await refreshSession()
+    router.replace('/login')
   }
 
   if (currentStep === 'initial') {
