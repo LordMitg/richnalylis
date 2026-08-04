@@ -4,20 +4,22 @@ from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class OrderCreateRequest(BaseModel):
     """Request to create new order."""
     market_id: str = Field(..., description="Polymarket market ID")
     token_id: int = Field(..., description="Token ID (0=YES, 1=NO)")
-    side: str = Field(..., regex="^(buy|sell)$")
+    # No Pydantic v2 o parametro `regex=` foi removido em favor de `pattern=`
+    side: str = Field(..., pattern="^(buy|sell)$")
     quantity: float = Field(..., gt=0, description="Number of shares")
     price: float = Field(..., ge=0, le=1, description="Price per share")
-    order_type: str = Field(default="limit", regex="^(limit|market)$")
+    order_type: str = Field(default="limit", pattern="^(limit|market)$")
 
-    @validator('quantity')
-    def validate_quantity(cls, v):
+    @field_validator("quantity")
+    @classmethod
+    def validate_quantity(cls, v: float) -> float:
         if v > 10000:
             raise ValueError("Maximum quantity is 10000")
         return v
@@ -65,7 +67,7 @@ class OrderStatsResponse(BaseModel):
 class PositionCreateRequest(BaseModel):
     """Request to open position."""
     market_id: str
-    side: str = Field(..., regex="^(long|short)$")
+    side: str = Field(..., pattern="^(long|short)$")
     quantity: float = Field(..., gt=0)
     entry_price: float = Field(..., ge=0, le=1)
 

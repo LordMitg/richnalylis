@@ -285,10 +285,20 @@ class PortfolioManager:
         return portfolio
 
     async def _get_positions(self, portfolio_id: int) -> List[Position]:
-        """Get portfolio positions."""
+        """
+        Retorna as posicoes abertas do dono do portfolio.
+
+        O model `Position` nao possui as colunas `portfolio_id` nem `status`
+        (ver app/db/models.py): a posicao pertence ao usuario via `user_id` e
+        "aberta" significa `quantity != 0`. A versao anterior deste metodo
+        tinha um `&` sem operando a direita, o que era um SyntaxError e
+        derrubava o import de app.main inteiro.
+        """
+        portfolio = await self._get_portfolio(portfolio_id)
+
         stmt = select(Position).where(
-            (Position.status == "open") &
-            # Would need portfolio_id on Position model
+            Position.user_id == portfolio.user_id,
+            Position.quantity != 0,
         )
         result = await self.db.execute(stmt)
-        return result.scalars().all()
+        return list(result.scalars().all())

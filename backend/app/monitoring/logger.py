@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.config import get_settings
@@ -21,7 +21,10 @@ class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         """Format log record as JSON."""
         log_data = {
-            "timestamp": datetime.utcnow().isoformat(),
+            # datetime.utcnow() esta deprecado no Python 3.12+
+            "timestamp": datetime.fromtimestamp(
+                record.created, tz=timezone.utc
+            ).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -32,8 +35,9 @@ class JSONFormatter(logging.Formatter):
 
         # Add exception info if present
         if record.exc_info:
+            exc_type = record.exc_info[0]
             log_data["exception"] = {
-                "type": record.exc_info[0].__name__,
+                "type": exc_type.__name__ if exc_type else "UnknownError",
                 "message": str(record.exc_info[1]),
                 "traceback": traceback.format_exception(*record.exc_info),
             }
@@ -62,26 +66,75 @@ class PlainFormatter(logging.Formatter):
         return f"{timestamp} [{level}] {record.name}: {record.getMessage()}"
 
 
-class ContextualLogger(logging.LoggerAdapter):
-    """Logger adapter that adds contextual metadata to all log messages."""
+# Campos reservados do logging.LogRecord. Se um `extra` usar uma dessas
+# chaves, o modulo logging levanta KeyError ("Attempt to overwrite ... ").
+_RESERVED_LOG_KEYS = frozenset(
+    {
+        "args",
+        "asctime",
+        "created",
+        "exc_info",
+        "exc_text",
+        "filename",
+        "funcName",
+        "levelname",
+        "levelno",
+        "lineno",
+        "message",
+        "module",
+        "msecs",
+        "msg",
+        "name",
+        "pathname",
+        "process",
+        "processName",
+        "relativeCreated",
+        "stack_info",
+        "stacklevel",
+        "taskName",
+        "thread",
+        "threadName",
+    }
+)
 
-    def process(self, msg: str, kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        """Process message and add context."""
-        extra = kwargs.pop("extra", {})
-        if isinstance(extra, dict):
-            extra_data = self.extra.copy()
-            extra_data.update(extra)
-            record = logging.LogRecord(
-                name="",
-                level=0,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.extra_data = extra_data
-            kwargs["extra"] = record
+
+class ContextualLogger(logging.LoggerAdapter):
+    """
+    Logger adapter que injeta metadados contextuais em todas as mensagens.
+
+    O `extra` do stdlib logging DEVE ser um dict - a implementacao anterior
+    montava um `logging.LogRecord` sintetico e o colocava em kwargs["extra"],
+    o que fazia o logging estourar `TypeError: 'LogRecord' object is not
+    iterable` na primeira chamada de logger.info(..., extra={...}).
+
+    Agora o contexto e mesclado em um unico dict e exposto sob a chave
+    `extra_data`, que e exatamente a chave que o JSONFormatter le.
+    """
+
+    def process(
+        self, msg: str, kwargs: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        """Mescla o contexto do adapter com o `extra` da chamada."""
+        call_extra = kwargs.pop("extra", None) or {}
+
+        if not isinstance(call_extra, dict):
+            # Tolera valores inesperados em vez de derrubar a aplicacao
+            call_extra = {"value": call_extra}
+
+        merged: dict[str, Any] = {}
+        if isinstance(self.extra, dict):
+            merged.update(self.extra)
+        merged.update(call_extra)
+
+        # `extra_data` carrega o payload estruturado; alem disso promovemos as
+        # chaves seguras para o topo do record para que formatters de terceiros
+        # (ex.: uvicorn) tambem consigam ve-las.
+        safe_extra: dict[str, Any] = {"extra_data": merged}
+        for key, value in merged.items():
+            if key not in _RESERVED_LOG_KEYS and key != "extra_data":
+                safe_extra[key] = value
+
+        kwargs["extra"] = safe_extra
         return msg, kwargs
 
 

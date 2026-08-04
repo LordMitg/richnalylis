@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """
-Initialize database with tables and seed data.
-Run: python scripts/init_db.py
+Inicializa o banco de dados (cria todas as tabelas dos models).
+
+Uso:
+    python scripts/init_db.py
+
+Funciona tanto com PostgreSQL quanto com SQLite, porque usa o inspector
+do SQLAlchemy em vez de consultar information_schema (que so existe no
+Postgres). O engine do projeto e SINCRONO (create_engine), por isso este
+script tambem e sincrono - a versao anterior usava
+`async with engine.begin()` em um engine sincrono e sempre falhava.
 """
 
-import asyncio
 import sys
 from pathlib import Path
 
-# Add parent directory to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# Permite rodar de qualquer diretorio
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import text
+from sqlalchemy import inspect
 
 from app.config import get_settings
-from app.db import Base
+from app.db import Base  # registra os models no metadata
 from app.db.connection import DatabaseConnection
 from app.monitoring.logger import get_logger
 
@@ -22,44 +29,35 @@ logger = get_logger(__name__)
 settings = get_settings()
 
 
-async def init_db():
-    """Initialize database schema and seed data."""
-    db_conn = DatabaseConnection()
+def init_db() -> None:
+    """Cria o schema e lista as tabelas criadas."""
+    logger.info("Conectando ao banco de dados...")
+    DatabaseConnection.initialize()
 
-    try:
-        # Create all tables
-        logger.info("Creating database tables...")
-        async with db_conn.engine.begin() as conn:
-            # Create tables from SQLAlchemy models
-            await conn.run_sync(Base.metadata.create_all)
+    if not DatabaseConnection.health_check():
+        raise RuntimeError(
+            "Nao foi possivel conectar ao banco. Verifique DATABASE_URL no .env"
+        )
 
-        logger.info("✓ Database tables created successfully")
+    engine = DatabaseConnection.get_engine()
 
-        # Verify tables exist
-        async with db_conn.get_session() as session:
-            result = await session.execute(
-                text("""
-                SELECT table_name 
-                FROM information_schema.tables 
-                WHERE table_schema = 'public'
-                """)
-            )
-            tables = [row[0] for row in result.fetchall()]
-            logger.info(f"✓ Tables in database: {', '.join(sorted(tables))}")
+    logger.info("Criando tabelas (create_all)...")
+    Base.metadata.create_all(bind=engine)
 
-        logger.info("✓ Database initialization completed successfully!")
-
-    except Exception as e:
-        logger.error(f"✗ Error initializing database: {str(e)}", exc_info=True)
-        raise
-    finally:
-        await db_conn.close()
+    tables = sorted(inspect(engine).get_table_names())
+    logger.info(f"OK - {len(tables)} tabelas disponiveis: {', '.join(tables)}")
+    logger.info("Banco de dados pronto para uso!")
 
 
 if __name__ == "__main__":
+    exit_code = 0
     try:
-        asyncio.run(init_db())
-        logger.info("Database ready for use!")
+        init_db()
     except Exception as e:
-        logger.error(f"Fatal error: {str(e)}")
-        sys.exit(1)
+        logger.error(f"Erro fatal ao inicializar o banco: {e}", exc_info=True)
+        exit_code = 1
+    finally:
+        engine = DatabaseConnection._engine
+        if engine is not None:
+            engine.dispose()
+    sys.exit(exit_code)

@@ -7,7 +7,7 @@ import os
 from functools import lru_cache
 from typing import Dict, Optional
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -78,7 +78,10 @@ class Settings(BaseSettings):
         "sklearn": 0.25,
         "pytorch": 0.20
     }
-    model_cache_dir: str = os.getenv("MODEL_CACHE_DIR", "/app/models")
+    # Default relativo: "/app/models" so existe dentro do container Docker e
+    # no Windows viraria C:\app\models. O docker-compose/Dockerfile continuam
+    # sobrescrevendo via MODEL_CACHE_DIR.
+    model_cache_dir: str = os.getenv("MODEL_CACHE_DIR", "models")
 
     # Monitoring & Logging
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
@@ -118,9 +121,21 @@ class Settings(BaseSettings):
         "postgresql://auraquant:auraquant@localhost:5432/auraquant_test"
     )
 
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    # No pydantic-settings v2 a configuracao vive em `model_config`.
+    #
+    # - extra="ignore": impede que uma chave a mais no .env (ex.: uma variavel
+    #   de infraestrutura do docker-compose) derrube a aplicacao no boot com
+    #   ValidationError. Esse era o comportamento padrao "forbid".
+    # - protected_namespaces=(): os campos `model_update_interval` e
+    #   `model_cache_dir` colidem com o namespace reservado `model_` do
+    #   pydantic e geravam UserWarning a cada import.
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        protected_namespaces=(),
+    )
 
 
 @lru_cache()

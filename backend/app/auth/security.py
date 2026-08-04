@@ -7,7 +7,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
 from app.config import get_settings
+from app.db.connection import get_db
 from app.exceptions import InvalidTokenError, TokenExpiredError
 from app.monitoring.logger import get_logger
 
@@ -258,3 +263,92 @@ class TokenManager:
             return roles
         except Exception as e:
             raise InvalidTokenError(f"Failed to extract roles: {str(e)}")
+
+
+# ---------------------------------------------------------------------------
+# Dependency do FastAPI: resolve o usuario autenticado a partir do Bearer token
+# ---------------------------------------------------------------------------
+# Os routers (trading, ml, portfolio, market, backtest, websocket,
+# advanced_risk) importam `get_current_user` deste modulo e esperam receber
+# a INSTANCIA do model User, nao apenas o id. Antes essa funcao nao existia,
+# o que fazia o `from app.auth.security import get_current_user` estourar
+# ImportError e derrubava a aplicacao inteira no import de app.main.
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        _bearer_scheme
+    ),
+    db: Session = Depends(get_db),
+):
+    """
+    Resolve o usuario autenticado a partir do header Authorization.
+
+    Args:
+        credentials: Credenciais Bearer extraidas pelo FastAPI
+        db: Sessao do banco de dados
+
+    Returns:
+        Instancia de app.db.models.User
+
+    Raises:
+        HTTPException 401: token ausente, invalido ou usuario inexistente
+        HTTPException 403: usuario desativado
+    """
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing authorization header",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        payload = TokenManager.verify_token(credentials.credentials, "access")
+    except TokenExpiredError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except InvalidTokenError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(e) or "Invalid token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user_id = payload.get("user_id")
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has no user_id",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Import local para evitar import circular (app.db -> app.config -> ...)
+    from app.db.models import User
+
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if user is None:
+        logger.warning(f"Token valido mas usuario nao existe: {user_id}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is disabled",
+        )
+
+    return user
+
+
+async def get_current_active_user(user=Depends(get_current_user)):
+    """Alias explicito para rotas que exigem usuario ativo."""
+    return user

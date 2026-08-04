@@ -153,6 +153,60 @@ class OrderExecutionError(TradingError):
         super().__init__(message, "ORDER_EXECUTION_ERROR", details)
 
 
+class TradeExecutionError(TradingError):
+    """
+    Raised when a trade/order could not be executed.
+
+    Usada por app/trading/order_manager.py e app/trading/polymarket_client.py.
+    Aceita apenas a mensagem como argumento posicional.
+    """
+
+    def __init__(self, message: str, details: Optional[dict] = None):
+        super().__init__(message, "TRADE_EXECUTION_ERROR", details)
+
+
+class OrderNotFoundError(TradingError):
+    """
+    Raised when an order cannot be located.
+
+    Usada por app/trading/order_manager.py. Retorna 404 em vez do 400 padrao
+    de TradingError, pois trata-se de um recurso inexistente.
+    """
+
+    def __init__(self, message: str = "Order not found", details: Optional[dict] = None):
+        super().__init__(message, "ORDER_NOT_FOUND", details)
+        self.status_code = 404
+
+
+class PositionError(TradingError):
+    """
+    Raised for invalid position state or lifecycle operations.
+
+    Usada por app/trading/position_manager.py e app/api/v1/trading.py.
+    """
+
+    def __init__(self, message: str, details: Optional[dict] = None):
+        super().__init__(message, "POSITION_ERROR", details)
+
+
+class APIException(AuraQuantException):
+    """
+    Raised when an outbound HTTP API call fails.
+
+    Usada por app/trading/polymarket_client.py, que a instancia apenas com a
+    mensagem. Mantida separada de ExternalServiceError porque esta ultima
+    exige `service_name` como primeiro argumento.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 502,
+        details: Optional[dict] = None,
+    ):
+        super().__init__(message, "API_EXCEPTION", status_code, details)
+
+
 class MarketClosedError(TradingError):
     """Raised when market is closed."""
 

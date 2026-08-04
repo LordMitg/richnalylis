@@ -1,0 +1,23 @@
+# ============================================================
+# AuraQuant Backend - Extras de MACHINE LEARNING (opcional)
+# ============================================================
+# Instale SOMENTE se voce vai treinar modelos / usar o ensemble:
+#
+#   pip install -r requirements-ml.txt
+#
+# (o start.bat faz isso na opcao 2 do menu)
+#
+# O servidor / API / scanner de mercado funcionam sem estes pacotes.
+# Download aproximado: 2-3 GB (torch e grande).
+# ============================================================
+
+scikit-learn>=1.5.0,<2.0.0
+xgboost>=2.1.0,<4.0.0
+
+# torch CPU. Se a instalacao ficar muito lenta, use:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.4.0
+
+# Prophet precisa de cmdstan/holidays; se falhar, comente a linha:
+# o ensemble ignora automaticamente o modelo que nao estiver instalado.
+prophet>=1.1.6

@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Dict, List, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 
 class RiskMetricsResponse(BaseModel):
@@ -42,10 +42,9 @@ class PortfolioResponse(BaseModel):
     target_allocation: Dict[str, float]
     status: str
     created_at: datetime
-    last_rebalanced_at: Optional[datetime]
+    last_rebalanced_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PortfolioListResponse(BaseModel):
@@ -58,8 +57,10 @@ class RebalanceRequest(BaseModel):
     """Request to rebalance portfolio."""
     new_allocation: Dict[str, float] = Field(..., description="Target allocation")
 
-    @validator('new_allocation')
-    def validate_allocation(cls, v):
+    # `@validator` esta deprecado no Pydantic v2 -> usar `@field_validator`
+    @field_validator("new_allocation")
+    @classmethod
+    def validate_allocation(cls, v: Dict[str, float]) -> Dict[str, float]:
         if abs(sum(v.values()) - 1.0) > 0.01:
             raise ValueError("Allocation must sum to 100%")
         return v
@@ -143,9 +144,14 @@ class TemperatureGreeksResponse(BaseModel):
     current_temp: float = Field(..., description="Temperatura atual")
 
 
-class TemperatureGreeksDashboardResponse(BaseModel):
-    """Dashboard de Greeks para todos os sensores."""
-    __root__: Dict[str, TemperatureGreeksResponse]
+class TemperatureGreeksDashboardResponse(RootModel[Dict[str, TemperatureGreeksResponse]]):
+    """
+    Dashboard de Greeks para todos os sensores.
+
+    No Pydantic v2 modelos "root" usam `RootModel[...]`; o campo `__root__`
+    do Pydantic v1 levanta TypeError no import e derrubava a aplicacao.
+    Acesse os dados via `.root`.
+    """
 
 
 class StressScenarioResponse(BaseModel):
